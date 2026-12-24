@@ -1,0 +1,29 @@
+/* A stage in cool light, white paper, a navy choir folder. The voices' highlighters are the only bright colours. */
+:root {
+  --ink: #1b2440;
+  --soft: #55607d;
+  --paper: #fff;
+  --stage: #e3e8f1;
+  --line: #c3ccdc;
+  --folder: #24365f;
+  --focus: #e0457b;
+  --serif: 'Alegreya', Georgia, serif;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html { background: var(--stage); -webkit-text-size-adjust: 100%; }
+body { margin: 0; color: var(--ink); font: 400 1.0625rem/1.4 'Alegreya Sans', system-ui, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button, .button {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 2.9rem; padding: 0.4rem 1.1rem; cursor: pointer;
+  background: var(--stage); border: 0; border-radius: 0.35rem; font-weight: 700; text-align: center; touch-action: manipulation;
+}
+button:disabled { opacity: 0.45; cursor: default; }
+.main { background: var(--folder); color: #fff; }
+button.plain { background: none; padding-inline: 0; }
+button.link { display: inline; min-height: 0; padding: 0; background: none; text-decoration: underline; text-underline-offset: 0.15em; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.quiet { color: var(--soft); }
+.error { background: #fff; border-left: 0.35rem solid var(--focus); padding: 0.8rem 1rem; }
+progress { width: 100%; height: 0.5rem; accent-color: var(--folder); }
+input[type='range'] { width: 100%; height: 2rem; accent-color: var(--folder); }
