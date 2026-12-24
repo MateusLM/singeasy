@@ -86,6 +86,8 @@ export function setReaderAddress(address: string) {
   else localStorage.removeItem(PLACE)
 }
 
+const NO_READER = 'This page has no reader yet. Write its address under “Where pages are read”.'
+
 async function call(path: string, init: RequestInit = {}): Promise<Response> {
   const home = readerAddress() ? new URL(readerAddress()) : null
   const key = home?.searchParams.get('key')
@@ -94,12 +96,14 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
   try {
     r = await fetch(home ? home.origin + path : path, init)
   } catch {
+    // A website without a reader, such as GitHub Pages, may just hang up on an upload.
+    if (!home && init.method === 'POST' && navigator.onLine && !/^(localhost|[\d.]+)$/.test(location.hostname)) throw new Error(NO_READER)
     throw new Error('The reader can’t be reached. Check that this device is connected and the server is running.')
   }
   if (!r.ok) {
     const detail = await r.json().then((j) => j.detail, () => null)
     if (detail === null && !home && init.method === 'POST')
-      throw new Error('This page has no reader yet. Write its address under “Where pages are read”.')
+      throw new Error(NO_READER)
     throw new Error(typeof detail === 'string' ? detail : `The reader answered with an error (${r.status}).`)
   }
   return r
