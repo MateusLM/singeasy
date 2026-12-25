@@ -26,6 +26,7 @@ export interface Piece {
   fermatas: boolean
   repeats: boolean
   scale: number
+  source?: string // where it is in the reader's history
   tune?: number[] // how it begins, for its picture in the list
 }
 
@@ -151,12 +152,30 @@ export async function wait(id: string, progress: (done: number, pages: number) =
   }
 }
 
-export const divide = async (scan: Scan, starts: number[]): Promise<{ pages: number[]; xml: string }[]> =>
+export interface Found {
+  title: string
+  pages: number[]
+  xml: string
+}
+export const divide = async (scan: Scan, starts: number[], titles: string[]): Promise<{ id: string; pieces: Found[] }> =>
   (
     await call(`/api/scans/${scan.id}/pieces`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ starts }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ starts, titles }),
     })
   ).json()
 
 export const picture = async (id: string, page: number) => (await call(`/api/scans/${id}/pages/${page}`)).blob()
 export const forget = (id: string) => void call(`/api/scans/${id}`, { method: 'DELETE' }).catch(() => {})
+
+// ---- What was scanned before, on any device: kept by the reader
+export interface Past {
+  id: string
+  name: string
+  created: number // seconds
+  pages: number
+  pieces: { title: string; pages: number[] }[]
+}
+export const history = async (): Promise<Past[]> => (await call('/api/history')).json()
+export const pastPiece = async (id: string, n: number): Promise<Found> => (await call(`/api/history/${id}/pieces/${n}`)).json()
+export const pastPicture = async (id: string, page: number) => (await call(`/api/history/${id}/pages/${page}`)).blob()
+export const deletePast = (id: string) => call(`/api/history/${id}`, { method: 'DELETE' })

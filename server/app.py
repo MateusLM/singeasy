@@ -1,6 +1,7 @@
 """Singeasy's server: turns photos and PDFs into MusicXML, and serves the website."""
 
 import os
+import re
 import secrets
 import shutil
 import tempfile
@@ -18,6 +19,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import history
 from join import starts_piece
 from reader import MAX_PAGES, Page, Reader, UnreadableFile, prepare, title_of, to_musicxml
 
@@ -33,6 +35,8 @@ SITES = os.environ.get("SINGEASY_SITES", "").split()
 @dataclass
 class Scan:
     folder: Path
+    name: str = ""
+    kept: str = field(default_factory=history.new_id)  # its place in the history
     state: str = "waiting"  # waiting, reading, done, failed
     pages: int = 0
     done: int = 0
@@ -86,6 +90,25 @@ def rest_later() -> None:
     timer.start()
 
 
+def keep(scan: Scan, starts: list[int], titles: list[str]) -> list[dict]:
+    """Divides the pages into pieces and puts them in the history."""
+    groups: list[list[int]] = []
+    for i, page in enumerate(scan.found):
+        if page:
+            if not groups or i in starts:
+                groups.append([])
+            groups[-1].append(i)
+    pieces = []
+    for k, group in enumerate(groups):
+        pages = [p for i in group if (p := scan.found[i])]
+        title = titles[k].strip() if k < len(titles) else title_of(pages[0])
+        if not title:
+            title = scan.name if len(groups) == 1 and scan.name else f"Page {group[0] + 1}"
+        pieces.append({"title": title, "pages": group, "xml": to_musicxml(pages)})
+    history.save(scan.kept, scan.name, sorted(scan.folder.glob("page*.jpg")), pieces, scan.created)
+    return pieces
+
+
 def work(scan: Scan, files: list[Path]) -> None:
     global reader
     try:
@@ -99,6 +122,7 @@ def work(scan: Scan, files: list[Path]) -> None:
             scan.done = done
 
         scan.found = reader.read(pages, progress)
+        keep(scan, [i for i, p in enumerate(scan.found) if p and starts_piece(p)], [])
         scan.state = "done"
     except UnreadableFile as e:
         scan.state, scan.error = "failed", str(e)
@@ -131,6 +155,7 @@ def create(files: list[UploadFile]) -> dict:
     if len(files) > MAX_PAGES:
         raise HTTPException(413, f"Send at most {MAX_PAGES} pages at a time.")
     folder = Path(tempfile.mkdtemp(prefix="singeasy-"))
+    name = Path(files[0].filename or "").stem if len(files) == 1 and (files[0].filename or "").lower().endswith(".pdf") else ""
     saved, total = [], 0
     for i, upload in enumerate(files):
         path = folder / f"upload{i:03}"  # never the name the browser sent
@@ -143,7 +168,7 @@ def create(files: list[UploadFile]) -> dict:
                 out.write(chunk)
         saved.append(path)
     key = uuid.uuid4().hex
-    scans[key] = scan = Scan(folder)
+    scans[key] = scan = Scan(folder, re.sub(r"[_\s]+", " ", name).strip()[:200])
     queue.submit(work, scan, saved)
     return {"id": key}
 
@@ -162,21 +187,52 @@ def status(key: str) -> dict:
 
 class Division(BaseModel):
     starts: list[int]  # the pages on which a piece begins
+    titles: list[str] = []
 
 
 @api.post("/scans/{key}/pieces")
-def pieces(key: str, division: Division) -> list[dict]:
+def pieces(key: str, division: Division) -> dict:
     """The music, divided into pieces."""
     s = get(key)
     if s.state != "done":
         raise HTTPException(409, "These pages are still being read.")
-    groups: list[list[int]] = []
-    for i, page in enumerate(s.found):
-        if page:
-            if not groups or i in division.starts:
-                groups.append([])
-            groups[-1].append(i)
-    return [{"pages": g, "xml": to_musicxml([s.found[i] for i in g])} for g in groups]
+    return {"id": s.kept, "pieces": keep(s, division.starts, division.titles)}
+
+
+GONE = "This scan is no longer in the history."
+
+
+@api.get("/history")
+def past() -> list[dict]:
+    return history.listing()
+
+
+@api.get("/history/{key}/pieces/{number}")
+def past_piece(key: str, number: int) -> dict:
+    try:
+        return history.piece(key, number)
+    except KeyError:
+        raise HTTPException(404, GONE) from None
+
+
+@api.get("/history/{key}/pages/{number}")
+def past_page(key: str, number: int) -> FileResponse:
+    try:
+        path = history.folder(key) / f"page{number:03}.jpg"
+    except KeyError:
+        raise HTTPException(404, GONE) from None
+    if not path.is_file():
+        raise HTTPException(404, GONE)
+    return FileResponse(path, media_type="image/jpeg")
+
+
+@api.delete("/history/{key}")
+def delete_past(key: str) -> dict:
+    try:
+        history.delete(key)
+    except KeyError:
+        raise HTTPException(404, GONE) from None
+    return {}
 
 
 @api.get("/scans/{key}/pages/{number}")

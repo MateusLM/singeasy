@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    Gone, divide, forget, isMusicXml, listPieces, newPiece, picture, readMusicXml, readerAddress, savePages, savePiece, send, setReaderAddress, wait,
-    type MusicPage, type Piece, type Scan,
+    Gone, deletePast, divide, forget, history, isMusicXml, listPieces, newPiece, pastPicture, pastPiece, picture, readMusicXml, readerAddress, savePages, savePiece, send, setReaderAddress, wait,
+    type MusicPage, type Past, type Piece, type Scan,
   } from './lib/library'
   import { openingTune, parseXml, readScore } from './lib/score'
   import Icon from './Icon.svelte'
@@ -39,6 +39,7 @@
     )
     const timer = setInterval(() => (now = Date.now()), 1000)
     void follow()
+    void loadPast()
     return () => {
       clearInterval(timer)
       stop?.abort()
@@ -66,11 +67,12 @@
     }
   }
 
-  async function keep(xml: string, fallback: string, pages: Blob[], empty: number[], chosen = false) {
+  async function keep(xml: string, fallback: string, pages: Blob[], empty: number[], chosen = false, source?: string) {
     const score = readScore(parseXml(xml))
     const { title } = score
     const piece = newPiece(words(title) && !chosen ? title : fallback || 'Untitled piece', xml, pages.length, empty)
     piece.tune = openingTune(score)
+    piece.source = source
     if (pages.length) await savePages(piece.id, pages)
     await savePiece(piece)
     return piece.id
@@ -140,17 +142,17 @@
     error = ''
     try {
       const starts = split.filter((m, i) => m.starts || i === 0)
-      const divided = await divide(scan, starts.map((m) => m.page))
+      const { id: kept, pieces: divided } = await divide(scan, starts.map((m) => m.page), starts.map((m) => m.title))
       const music = new Set(scan.music.map((m) => m.page))
       const empty = divided.length === 1 ? Array.from({ length: scan.pages }, (_, i) => i).filter((i) => !music.has(i)) : []
       let last = ''
       let failed = 0
       // From the last to the first, so that the list shows them in the order of the booklet.
       for (const [i, d] of [...divided.entries()].reverse()) {
-        const title = starts[i].title.trim() || (divided.length === 1 ? name : '') || `${name || 'Piece'}, page ${d.pages[0] + 1}`
+        const title = d.title || name
         try {
           const blobs = await Promise.all(d.pages.map((p) => picture(scan.id, p)))
-          last = await keep(d.xml, title, blobs, empty.map((e) => e + 1), true)
+          last = await keep(d.xml, title, blobs, empty.map((e) => e + 1), true, `${kept}/${i}`)
         } catch (e) {
           if (e instanceof Gone) throw e
           failed++
@@ -161,6 +163,7 @@
       close()
       tray = []
       pieces = await listPieces()
+      void loadPast()
       if (divided.length === 1 && last) open(last)
       else if (failed) error = failed === 1 ? 'One piece could not be saved.' : `${failed} pieces could not be saved.`
     } catch (e) {
@@ -173,6 +176,56 @@
     split = []
     review = null
   }
+  // ---- History ---------------------------------------------------------------------------------
+  let past = $state.raw<Past[] | null>(null)
+  let getting = $state('') // the piece or scan being fetched
+  let sure = $state('')
+  const here = $derived(new Map(pieces.filter((p) => p.source).map((p) => [p.source!, p.id])))
+
+  async function loadPast() {
+    // A page without a reader, or away from it, simply has no history to show.
+    past = await history().catch(() => null)
+  }
+  async function fetchPast(scan: Past, n: number): Promise<string> {
+    const source = `${scan.id}/${n}`
+    const known = here.get(source)
+    if (known) return known
+    const found = await pastPiece(scan.id, n)
+    const blobs = await Promise.all(found.pages.map((p) => pastPicture(scan.id, p)))
+    return keep(found.xml, found.title, blobs, [], true, source)
+  }
+  async function openPast(scan: Past, n: number) {
+    error = ''
+    getting = `${scan.id}/${n}`
+    try {
+      open(await fetchPast(scan, n))
+    } catch (e) {
+      error = (e as Error).message
+    }
+    getting = ''
+  }
+  async function addAll(scan: Past) {
+    error = ''
+    getting = scan.id
+    try {
+      for (let n = scan.pieces.length - 1; n >= 0; n--) await fetchPast(scan, n)
+    } catch (e) {
+      error = (e as Error).message
+    }
+    pieces = await listPieces()
+    getting = ''
+  }
+  async function removePast(scan: Past) {
+    if (sure !== scan.id) return void (sure = scan.id)
+    sure = ''
+    try {
+      await deletePast(scan.id)
+    } catch (e) {
+      error = (e as Error).message
+    }
+    await loadPast()
+  }
+
   function discard() {
     if (review) forget(review.scan.id)
     localStorage.removeItem(PENDING)
@@ -211,6 +264,7 @@
     try {
       setReaderAddress(address)
       address = readerAddress()
+      void loadPast()
     } catch {
       error = 'That is not a web address. It should look like https://reader.example'
     }
@@ -316,10 +370,40 @@
         </div>
       {/if}
     </section>
-    <details>
+    {#if past?.length}
+      <section aria-label="Scan history">
+        <h2>Scan history</h2>
+        <p class="quiet">Kept by the reader, for all your devices. Opening a piece puts a copy on this one.</p>
+        {#each past as s (s.id)}
+          <details class="scan" open={past.length === 1}>
+            <summary>
+              <span class="title">{s.name || s.pieces[0]?.title || 'Scan'}</span>
+              <span class="quiet">{day(s.created * 1000)}, {s.pieces.length} piece{s.pieces.length === 1 ? '' : 's'} on {s.pages} page{s.pages === 1 ? '' : 's'}</span>
+            </summary>
+            <ol>
+              {#each s.pieces as p, n}
+                <li>
+                  <button onclick={() => openPast(s, n)} disabled={!!getting}>
+                    <span>{p.title}</span>
+                    <span class="quiet">{getting === `${s.id}/${n}` ? 'Opening' : here.has(`${s.id}/${n}`) ? 'On this device' : ''}</span>
+                  </button>
+                </li>
+              {/each}
+            </ol>
+            <div class="scan-actions">
+              {#if s.pieces.some((_, n) => !here.has(`${s.id}/${n}`))}
+                <button class="main" onclick={() => addAll(s)} disabled={!!getting}>{getting === s.id ? 'Adding' : 'Put all on this device'}</button>
+              {/if}
+              <button class="plain danger" onclick={() => removePast(s)} disabled={!!getting}>{sure === s.id ? 'Tap again to delete for good' : 'Delete from the history'}</button>
+            </div>
+          </details>
+        {/each}
+      </section>
+    {/if}
+    <details class="where">
       <summary>Where pages are read</summary>
       <label>Address of the reader <input type="url" placeholder="The same place as this page" bind:value={address} onchange={saveAddress} /></label>
-      <p class="quiet">Photos and PDFs are sent there to be read, and deleted afterwards. Your pieces stay on this device.</p>
+      <p class="quiet">Photos and PDFs are sent there to be read, and kept there in your scan history until you delete them.</p>
     </details>
   {/if}
 </main>
@@ -370,9 +454,23 @@
   .pieces .quiet { font-size: 1rem; line-height: 1.3; }
   .empty p { font-size: 1.15rem; margin: 0 0 0.8rem; }
   .empty button { background: var(--paper); }
-  details { padding: 1.5rem 1.25rem 3rem; }
-  summary { cursor: pointer; padding: 0.7rem 0; color: var(--soft); }
-  details input { display: block; width: 100%; margin-top: 0.3rem; }
+  section + section { margin-top: 2.4rem; }
+  h2 + .quiet { margin: -0.5rem 0 0.9rem; }
+  .scan { background: var(--paper); border-radius: var(--round); margin-bottom: 0.7rem; }
+  .scan summary { padding: 0.9rem 1.1rem; list-style: none; display: grid; grid-template-columns: 1fr auto; column-gap: 1rem; align-items: center; cursor: pointer; border-radius: var(--round); }
+  .scan summary::-webkit-details-marker { display: none; }
+  .scan summary::after { content: ''; grid-area: 1 / 2 / 3; width: 0.6rem; height: 0.6rem; margin-right: 0.3rem; border: solid var(--soft); border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform var(--quick); }
+  .scan[open] summary::after { transform: rotate(225deg); }
+  .scan summary .quiet { font-size: 1rem; }
+  .scan ol { list-style: none; margin: 0; padding: 0 0.5rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); }
+  .scan li button { width: 100%; justify-content: space-between; background: none; font-weight: 400; text-align: left; padding-inline: 0.6rem; border-radius: 0.6rem; }
+  @media (hover: hover) { .scan li button:hover:not(:disabled) { background: var(--mist); } }
+  .scan li .quiet { font-size: 0.95rem; white-space: nowrap; }
+  .scan-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.7rem 1.1rem 1.1rem; }
+  .danger { color: #a3123f; }
+  .where { padding: 1.5rem 1.25rem 3rem; }
+  .where summary { cursor: pointer; padding: 0.7rem 0; color: var(--soft); }
+  .where input { display: block; width: 100%; margin-top: 0.3rem; }
   @media (min-width: 48rem) {
     .art { height: 17rem; }
     .art.low { height: 11rem; }

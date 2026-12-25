@@ -16,12 +16,14 @@ It needs [uv](https://docs.astral.sh/uv/) and Node 22. The first start downloads
 |---|---|
 | `server/reader.py` | Turns photos and PDF pages into MusicXML with [homr](https://github.com/liebharc/homr), several pages at once. |
 | `server/join.py` | Joins the pages. Choir scores hide silent staves, so parts are matched by clef and type, and hidden ones get rests. |
-| `server/app.py` | Uploads, progress and results; also serves the website. Uploads are deleted after an hour at most. |
+| `server/app.py` | Uploads, progress and results; also serves the website. The files sent are deleted after an hour at most; the pages stay in the history. |
+| `server/history.py` | What was scanned, as plain files in `~/.local/share/singeasy/history` (or `SINGEASY_HISTORY`), for all devices. |
 | `web/src/lib/score.ts` | The music: which voice sings what, repeats, ties, fermatas, bars that don't add up, corrections. |
 | `web/src/lib/player.ts` | Plays it in the browser with sampled voices and piano. |
 | `web/src/ScoreView.svelte` | The score, the highlighter, the cursor and the controls. [Verovio](https://www.verovio.org) draws the notes. |
 
-Pieces are kept in the browser of the device that opened them; nothing is stored on the server.
+Pieces are kept in the browser of the device that opened them, with the corrections made there. The reader keeps
+every scan in its history, from where any device can take a copy.
 
 ## The website and the reader apart
 
