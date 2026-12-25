@@ -82,7 +82,7 @@ export function setReaderAddress(address: string) {
   else localStorage.removeItem(PLACE)
 }
 
-const NO_READER = 'This page has no reader yet. Write its address under “Where pages are read”.'
+export const NO_READER = 'This page has no reader yet. Write its address under “Where pages are read”.'
 
 export class Gone extends Error {}
 
@@ -96,11 +96,13 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
   } catch {
     // A website without a reader, such as GitHub Pages, may just hang up on an upload.
     if (!home && init.method === 'POST' && navigator.onLine && !/^(localhost|[\d.]+)$/.test(location.hostname)) throw new Error(NO_READER)
-    if (home)
-      throw new Error(
-        `The reader at ${home.hostname} can’t be reached. Check that its computer is on and that Tailscale is connected on this device. ` +
-          'If the browser asked to reach devices on your local network, it has to be allowed in the settings of this page.',
-      )
+    if (home) {
+      // Browsers ask before a public page may reach a private computer, and only say "failed" when it was refused.
+      const asked = await navigator.permissions?.query({ name: 'local-network-access' as PermissionName }).then((p) => p.state, () => '')
+      if (asked === 'denied')
+        throw new Error('This browser is not letting the page reach your reader. Open the settings of this page, beside its address, and allow access to the local network.')
+      throw new Error(`The reader at ${home.hostname} can’t be reached. Its computer has to be on, and Tailscale connected on this device.`)
+    }
     throw new Error('The reader can’t be reached. Check that this device is connected and the server is running.')
   }
   if (!r.ok) {
@@ -175,7 +177,12 @@ export interface Past {
   pages: number
   pieces: { title: string; pages: number[] }[]
 }
-export const history = async (): Promise<Past[]> => (await call('/api/history')).json()
+export const history = async (): Promise<Past[]> => {
+  const r = await call('/api/history')
+  // GitHub Pages answers with a page of its own.
+  if (!r.headers.get('content-type')?.includes('json')) throw new Error(NO_READER)
+  return r.json()
+}
 export const pastPiece = async (id: string, n: number): Promise<Found> => (await call(`/api/history/${id}/pieces/${n}`)).json()
 export const pastPicture = async (id: string, page: number) => (await call(`/api/history/${id}/pages/${page}`)).blob()
 export const deletePast = (id: string) => call(`/api/history/${id}`, { method: 'DELETE' })

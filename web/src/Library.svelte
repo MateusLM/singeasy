@@ -183,9 +183,19 @@
   let unfolded = $state<Record<string, boolean>>({}) // remembered, or any change in a card would fold it again
   const here = $derived(new Map(pieces.filter((p) => p.source).map((p) => [p.source!, p.id])))
 
+  let why = $state('') // why there is no history to show
+  let looking = $state(false)
   async function loadPast() {
-    // A page without a reader, or away from it, simply has no history to show.
-    past = await history().catch(() => null)
+    looking = true
+    try {
+      past = await history()
+      why = ''
+    } catch (e) {
+      past = null
+      // Without an address, a page that isn't served by a reader has nobody to ask.
+      why = readerAddress() ? (e as Error).message : 'none'
+    }
+    looking = false
   }
   async function fetchPast(scan: Past, n: number): Promise<string> {
     const source = `${scan.id}/${n}`
@@ -371,7 +381,21 @@
         </div>
       {/if}
     </section>
-    {#if past?.length}
+    {#if !past?.length}
+      <section aria-label="Scan history">
+        <h2>Scan history</h2>
+        {#if looking}
+          <p class="quiet" role="status">Asking the reader. If the browser asks to reach devices on your local network, allow it.</p>
+        {:else if why === 'none'}
+          <p class="quiet">This device is not connected to your reader yet. Scan its QR code, or write its address below, to see what you scanned before.</p>
+        {:else if why}
+          <p class="quiet">{why}</p>
+          <button class="again" onclick={loadPast}>Try again</button>
+        {:else}
+          <p class="quiet">Nothing was scanned yet. What you scan will be kept here for all your devices.</p>
+        {/if}
+      </section>
+    {:else}
       <section aria-label="Scan history">
         <h2>Scan history</h2>
         <p class="quiet">Kept by the reader, for all your devices. Opening a piece puts a copy on this one.</p>
@@ -468,13 +492,14 @@
   @media (hover: hover) { .scan li button:hover:not(:disabled) { background: var(--mist); } }
   .scan li .quiet { font-size: 0.95rem; white-space: nowrap; }
   .scan-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.7rem 1.1rem 1.1rem; }
+  .again { background: var(--paper); }
   .danger { color: #a3123f; }
   .where { padding: 1.5rem 1.25rem 3rem; }
   .where summary { cursor: pointer; padding: 0.7rem 0; color: var(--soft); }
   .where input { display: block; width: 100%; margin-top: 0.3rem; }
   @media (min-width: 48rem) {
-    .art { height: 17rem; }
-    .art.low { height: 11rem; }
+    .art { height: max(17rem, 13.2vw); }
+    .art.low { height: max(11rem, 13.2vw); }
     .add, .offer { margin-inline: max(1.25rem, calc((100% - 64rem) / 2)); padding: 1.6rem; }
   }
 </style>
