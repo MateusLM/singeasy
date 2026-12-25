@@ -93,7 +93,18 @@ describe('timing', () => {
   it('accepts a long last note when several voices have it', () => {
     const long = n('C4', 4).replace('<duration>4', '<duration>8')
     expect(open([whole, long], [whole, long]).measures.map((m) => [m.length, m.problems.length])).toEqual([[4, 0], [8, 0]])
-    expect(open([whole, long]).measures[1]).toMatchObject({ length: 4, problems: ['Too many beats'] })
+    expect(open([whole, long]).measures[1]).toMatchObject({ length: 8, problems: ['Too many beats'] })
+  })
+  it('never loses a note, whatever the time signature says', () => {
+    const psalm = n('C5', 4) + n('B4', 1) + n('A4', 1) + n('G4', 2)
+    const s = open([whole, psalm, n('C4', 2)])
+    expect(perform(s, guessStaves(s)).notes.map((x) => [x.start, x.dur])).toEqual([[0, 4], [4, 4], [8, 1], [9, 1], [10, 2], [12, 2]])
+    // one voice misread as six beats among others of four
+    const t = open([whole], [n('C4', 2) + n('D4', 2) + n('E4', 2)], [whole])
+    expect(t.measures[0].length).toBe(4)
+    const second = perform(t, guessStaves(t)).notes.filter((x) => x.track === '1:1')
+    expect(second.map((x) => x.midi)).toEqual([60, 62, 64])
+    expect(second[2].start + second[2].dur).toBeCloseTo(4)
   })
   it('accepts a bar split in two, but not a bar that is just too short', () => {
     const [half, rest] = [n('C4', 2) + n('C4', 1), n('C4', 1)]

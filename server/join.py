@@ -14,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 
+from words import put, rows_below
+
 SATB = ["Soprano", "Alto", "Tenor", "Bass"]
 WORDS = {
     0: r"sop\w*|cantus|canto|tiples?",
@@ -494,20 +496,44 @@ def _whole_lines(systems: list) -> list:
     return [s for i, s in enumerate(systems) if not beside(i)]
 
 
+def _sing(system: list, parts: list[ET.Element], voices: list[int], page) -> None:
+    """Puts the printed words under the notes of one line. The men of a short score sing the words above them."""
+    words = getattr(page, "words", None)
+    if not words:
+        return
+    every = [s.place for line in page.systems for s in line]
+    before: list = []
+    for i in voices:
+        left, top, _, bottom = system[i].place
+        unit = (bottom - top) / (12 if system[i].pair else 4)
+        if unit <= 0:
+            return
+        middle = bottom
+        limit = min((p[1] for p in every if p[1] > bottom), default=bottom + 14 * unit)
+        if system[i].pair:  # the words of a bracketed pair are between its staves
+            middle, limit = top + 4 * unit, bottom - 4 * unit
+        rows = rows_below(words, middle, limit, left, unit)
+        if before and sum(map(len, rows)) < 0.4 * sum(map(len, before)):
+            rows = before
+        put(parts[i], rows, unit)
+        before = rows
+
+
 def compose(pages: list, write: Callable[[list, list], ET.Element], last_times: Callable[[ET.Element], list]) -> ET.Element:
     """The whole score. write turns the symbols of the staves of one line into MusicXML."""
-    systems = [(system, page.texts) for page in pages for system in lines_of(page)]
+    systems = [(system, page) for page in pages for system in lines_of(page)]
     # A line of only a pair of staves is a short score of the choir, unless other lines show both.
     accompanied = any(any(s.pair for s in system) and len(system) > 1 for system, _ in systems) or any(
         (found := read_label(t.text)) and found.keyboard for page in pages for t in page.texts
     )
     lines: list[Line] = []
     time = None
-    for system, texts in systems:
+    for system, page in systems:
         root = write([s.symbols for s in system], [time] * len(system) if time else [])
         parts = root.findall("part")
         time = next((t for t in last_times(root) if t), time)
-        voices, keys, pedal, labels = _sort_staves(system, texts, accompanied)
+        voices, keys, pedal, labels = _sort_staves(system, page.texts, accompanied)
+        _sing(system, parts, voices, page)
         line = Line([], [])
         for i in voices:
             split = split_pair(parts[i]) if system[i].pair and kind_of(parts[i]).pair else [parts[i]]

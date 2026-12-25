@@ -5,13 +5,14 @@ found on them is kept, so that a booklet can be divided into its pieces without 
 """
 
 import copy
+import json
 import os
 import re
 import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
 from join import compose, is_noise
+from words import Word, words_in_pdf
 
 register_heif_opener()
 Image.MAX_IMAGE_PIXELS = 120_000_000
@@ -38,13 +40,21 @@ def prepare(files: list[Path], out: Path) -> list[Path]:
 
     pages: list[Path] = []
 
-    def save(image: Image.Image) -> None:
+    def save(image: Image.Image, words: Callable[[float], list[Word]] | None = None) -> None:
         if len(pages) >= MAX_PAGES:
             raise UnreadableFile(f"That is more than {MAX_PAGES} pages. Split it into smaller files.")
         image = ImageOps.exif_transpose(image).convert("RGB")
+        before = image.width
         image.thumbnail((LONGEST_SIDE, LONGEST_SIDE))
         path = out / f"page{len(pages):03}.jpg"
         image.save(path, quality=92)
+        if words:
+            # The PDF knows its words better than any picture of them.
+            try:
+                stored = [vars(w) for w in words(image.width / before)]
+            except Exception:  # noqa: BLE001 - then they are read from the picture
+                stored = []
+            path.with_suffix(".json").write_text(json.dumps(stored))
         pages.append(path)
 
     for file in files:
@@ -57,7 +67,7 @@ def prepare(files: list[Path], out: Path) -> list[Path]:
                     for page in pdf:
                         # 300 dpi, less for posters: homr shrinks the page anyway
                         scale = min(300 / 72, LONGEST_SIDE / max(page.get_size()))
-                        save(page.render(scale=scale).to_pil())
+                        save(page.render(scale=scale).to_pil(), lambda f, page=page, scale=scale: words_in_pdf(page, scale * f))
                 finally:
                     pdf.close()
             else:
@@ -92,6 +102,8 @@ class Stave:
     top: float
     bottom: float
     left: float
+    # The same place on the page's picture: left, top, right, bottom
+    place: tuple[float, float, float, float] = (0, 0, 0, 0)
 
 
 @dataclass
@@ -108,24 +120,31 @@ class Page:
     systems: list[list[Stave]]
     texts: list[Text]
     title: str
+    words: list[Word] = field(default_factory=list)
 
 
-def _read_texts(image) -> list[Text]:
-    """The printed words: who sings what is often only written, not drawn."""
+def _read_texts(image) -> tuple[list[Text], list[Word]]:
+    """The printed text, in lines and in words: who sings what is often only written, not drawn."""
     import cv2
     from homr import title_detection
 
-    if title_detection._reader is None:
-        title_detection.download_ocr_weights()
     if image.ndim == 2:
         image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    found = title_detection._reader(image)
+    found = title_detection._reader(image, return_word_box=True)
     if found.boxes is None:
-        return []
-    return [
-        Text(text, *(float(x) for x in (box[:, 0].min(), box[:, 1].min(), box[:, 0].max(), box[:, 1].max())))
-        for box, text in zip(found.boxes, found.txts, strict=True)
-    ]
+        return [], []
+
+    def around(box) -> tuple[float, float, float, float]:
+        xs, ys = [float(p[0]) for p in box], [float(p[1]) for p in box]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    lines = [Text(text, *around(box)) for box, text in zip(found.boxes, found.txts, strict=True)]
+    words = []
+    for i, line in enumerate(lines):
+        parts = found.word_results[i] if found.word_results and i < len(found.word_results) else ()
+        parts = [(p[0], around(p[2])) for p in parts if p[0].strip() and p[2] is not None]
+        words += [Word(text, *box) for text, box in parts] or [Word(line.text, line.left, line.top, line.right, line.bottom)]
+    return lines, words
 
 
 def _read_page(path: str) -> Page | None:
@@ -160,16 +179,27 @@ def _read_page(path: str) -> Page | None:
             symbols = parse_staff_image(debug, number, staff, image, regions, config, to_input)
             number += 1
             if symbols:
+                place = (*to_input((staff.min_x, staff.min_y)), *to_input((staff.max_x, staff.max_y)))
                 line.append(
-                    Stave(_clean_up_voice(symbols), staff.is_grandstaff, staff.min_y, staff.max_y, staff.min_x)
-                )
+                    Stave(
+                        _clean_up_voice(symbols), staff.is_grandstaff, staff.min_y, staff.max_y, staff.min_x,
+                        tuple(float(x) for x in place),  # type: ignore[arg-type]
+                    )
+                )  # fmt: skip
         if line:
             lines.append(line)
     try:
-        texts = _read_texts(image)
-    except Exception:  # noqa: BLE001 - only the labels are lost
-        texts = []
-    return Page(lines, texts, name) if lines else None
+        texts, words = _read_texts(image)
+    except Exception:  # noqa: BLE001 - only the labels and the lyrics are lost
+        texts, words = [], []
+    stored = Path(path).with_suffix(".json")
+    known = [Word(**w) for w in json.loads(stored.read_text())] if stored.exists() else []
+    if sum(len(w.text) for w in known) > 40:
+        words = known
+    else:
+        moved = [(w, *to_input((w.left, w.top)), *to_input((w.right, w.bottom))) for w in words]
+        words = [Word(w.text, *(float(x) for x in place)) for w, *place in moved]
+    return Page(lines, texts, name, words) if lines else None
 
 
 class Reader:

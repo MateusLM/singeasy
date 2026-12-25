@@ -151,9 +151,6 @@ export function openingTune(score: Score): number[] {
   return [...top.values()].sort((a, b) => a.at - b.at).slice(0, 10).map((x) => x.midi)
 }
 
-const stavesWithNotes = (notes: Note[], measure: number) =>
-  new Set(notes.filter((n) => n.measure === measure && n.midi !== null).map((n) => `${n.part}:${n.staff}`)).size
-
 export function readScore(doc: Document): Score {
   const names = new Map<string, string>()
   for (const p of doc.querySelectorAll('part-list > score-part')) names.set(p.getAttribute('id') || '', text(p, 'part-name'))
@@ -276,25 +273,28 @@ export function readScore(doc: Document): Score {
     })
   })
 
-  // A bar is as long as its time signature says, unless every staff agrees it is shorter (an upbeat,
-  // a bar split by a repeat sign). A single staff that disagrees was probably misread.
+  // A bar lasts as long as most of its voices say, whatever the time signature: psalms and chant are written
+  // freely. No note is ever cut off: a voice that was misread as longer is squeezed into the bar.
   measures.forEach((m, i) => {
-    const lengths = [...(ends[i]?.values() ?? [])].filter((x) => x > EPS)
-    const agreed = lengths.length > 0 && lengths.every((x) => same(x, lengths[0]))
+    const sung = notes.filter((n) => n.measure === i && n.midi !== null)
+    const singing = new Set(sung.map((n) => `${n.part}:${n.staff}`))
+    const all = [...(ends[i] ?? [])].filter(([, x]) => x > EPS)
+    const lengths = (singing.size ? all.filter(([key]) => singing.has(key)) : all).map(([, x]) => x)
+    const votes = (x: number) => lengths.filter((y) => same(x, y)).length
+    m.length = lengths.length ? lengths.reduce((a, b) => (votes(b) - votes(a) || Number(same(b, m.nominal)) - Number(same(a, m.nominal)) || b - a) > 0 ? b : a) : m.nominal
+    for (const [key, end] of all) {
+      if (end <= m.length + EPS) continue
+      for (const n of notes) {
+        if (n.measure !== i || `${n.part}:${n.staff}` !== key) continue
+        n.onset *= m.length / end
+        n.dur *= m.length / end
+      }
+    }
+    const agreed = all.every(([, x]) => same(x, m.length))
     const edge = i === 0 || i === measures.length - 1 || m.backward > 0 || m.forward || measures[i - 1]?.backward > 0
-    m.length = m.nominal
-    // A last note longer than its bar: believable when several voices that sing have it.
-    const singing = stavesWithNotes(notes, i)
-    if (agreed && lengths[0] > m.nominal && singing > 1) {
-      m.length = lengths[0]
-      return
-    }
-    if (agreed && !same(lengths[0], m.nominal)) {
-      if (lengths[0] < m.nominal && (edge || lengths.length > 1)) m.length = lengths[0]
-      if (!edge || lengths[0] > m.nominal) m.problems.push(lengths[0] > m.nominal ? 'Too many beats' : 'Too few beats')
-    } else if (!agreed && lengths.some((x) => !same(x, m.nominal))) {
-      m.problems.push('The staves don’t line up')
-    }
+    if (!agreed) m.problems.push('The staves don’t line up')
+    else if (m.length > m.nominal + EPS && singing.size < 2) m.problems.push('Too many beats')
+    else if (m.length < m.nominal - EPS && !edge) m.problems.push('Too few beats')
   })
 
   // One bar written in two halves, as around a repeat or at the end of a verse, is not a mistake.
