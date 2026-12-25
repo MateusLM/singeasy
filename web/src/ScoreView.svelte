@@ -8,7 +8,7 @@
   import { Player } from './lib/player'
   import {
     Clock, assignNotes, beatLength, describe, guessStaves, lengthOf, moveStep, parseXml, perform, pitchOf, readScore, setAlter,
-    setLength, toXml, toggleRest, tracksOf, type Note, type StaffMode,
+    setLength, soundOf, toXml, toggleRest, tracksOf, type Note, type SoundName, type StaffMode,
   } from './lib/score'
 
   let { saved, close }: { saved: Piece; close: () => void } = $props()
@@ -38,6 +38,15 @@
   })
   const mine = $derived(tracks.find((t) => t.id === piece.mine) ?? null)
 
+  const sounds = $derived(
+    new Map<string, SoundName>(
+      tracks.map((t) => [t.id, piece.instruments?.[t.id] ?? (t.kind === 'voice' && piece.sound === 'piano' ? 'piano' : soundOf(t, performance))]),
+    ),
+  )
+  const INSTRUMENTS: [SoundName, string][] = [
+    ['organ', 'Organ'], ['pedal', 'Organ pedals'], ['piano', 'Piano'], ['harpsichord', 'Harpsichord'], ['strings', 'Strings'], ['flute', 'Flute'],
+  ]
+
   const player = new Player()
   let playing = $state(false)
   let starting = $state(false)
@@ -58,15 +67,16 @@
   })
 
   // ---- Sound ---------------------------------------------------------------------------------
+  $effect(() => player.setEcho(!piece.dry))
   $effect(() => player.load(performance, clock, score.measures))
   $effect(() => {
     player.metronome = piece.metronome
     player.countIn = piece.countIn
   })
   $effect(() => {
-    const [sound, transpose] = [piece.sound, piece.transpose]
-    const kinds = new Map(tracks.map((t) => [t.id, t.kind]))
-    player.sound = (t) => (kinds.get(t) === 'instrument' ? 'piano' : sound)
+    const transpose = piece.transpose
+    const own = sounds
+    player.sound = (t) => own.get(t) ?? 'piano'
     player.transpose = transpose
     untrack(() => player.playing && player.seek(player.position()))
   })
@@ -537,6 +547,15 @@
         <span>Voices sound like</span>
         <select aria-label="Voices sound like" bind:value={piece.sound}><option value="choir">A choir</option><option value="piano">A piano</option></select>
       </div>
+      {#each tracks.filter((t) => t.kind === 'instrument') as t (t.id)}
+        <div class="line">
+          <span>{t.name} sounds like</span>
+          <select aria-label="{t.name} sounds like" value={sounds.get(t.id)} onchange={(e) => (piece.instruments = { ...piece.instruments, [t.id]: e.currentTarget.value as SoundName })}>
+            {#each INSTRUMENTS as [id, name]}<option value={id}>{name}</option>{/each}
+          </select>
+        </div>
+      {/each}
+      <label class="check"><input type="checkbox" checked={!piece.dry} onchange={(e) => (piece.dry = !e.currentTarget.checked)} /> Sing in a church</label>
       <div class="line">
         <span>Size of the score</span>
         <span class="pair">

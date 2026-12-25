@@ -1,22 +1,40 @@
 // Plays a performance with sampled voices. Positions are in quarters, as in the score;
 // the clock turns them into seconds.
-import { beatLength, type Clock, type Measure, type Performance, type PlayedNote } from './score'
-
-export type Sound = 'choir' | 'piano'
+import { beatLength, type Clock, type Measure, type Performance, type PlayedNote, type SoundName } from './score'
 
 interface Bank {
   data: Record<string, string>
+  held: [number, number] | null // the seconds of each recording that can be repeated
   ready: Map<number, { buffer: AudioBuffer; loop?: [number, number] }>
 }
 
 const AHEAD = 0.2
-const ENVELOPE = { choir: { attack: 0.06, release: 0.18, gain: 2.4 }, piano: { attack: 0.004, release: 0.25, gain: 3 } }
+interface Character {
+  gain: number
+  attack: number
+  release: number
+  echo: number // how much of it the church gives back
+  sung?: boolean
+}
+const SOUNDS: Record<SoundName, Character> = {
+  women: { gain: 1.25, attack: 0.07, release: 0.32, echo: 0.5, sung: true },
+  men: { gain: 1.25, attack: 0.07, release: 0.32, echo: 0.5, sung: true },
+  organ: { gain: 0.42, attack: 0.03, release: 0.16, echo: 0.5 },
+  pedal: { gain: 0.6, attack: 0.05, release: 0.2, echo: 0.35 },
+  strings: { gain: 0.55, attack: 0.08, release: 0.25, echo: 0.4 },
+  flute: { gain: 0.6, attack: 0.05, release: 0.18, echo: 0.4 },
+  piano: { gain: 3, attack: 0.004, release: 0.25, echo: 0.18 },
+  harpsichord: { gain: 2.4, attack: 0.003, release: 0.15, echo: 0.25 },
+}
 
 export class Player {
   private ctx: AudioContext | null = null
   private out!: GainNode
   private gains = new Map<string, GainNode>()
-  private banks = new Map<Sound, Promise<Bank>>()
+  private sends = new Map<string, GainNode>()
+  private room!: ConvolverNode
+  private wet!: GainNode
+  private banks = new Map<SoundName, Promise<Bank>>()
   private live = new Set<{ source: AudioScheduledSourceNode; gain: GainNode; track: string }>()
   private timer = 0
   private anchors: { time: number; q: number }[] = []
@@ -37,8 +55,13 @@ export class Player {
   metronome = false
   countIn = false
   loop: { from: number; to: number } | null = null
-  sound: (track: string) => Sound = () => 'choir'
+  sound: (track: string) => SoundName = () => 'women'
   onstop = () => {}
+  private echo = true
+  setEcho(on: boolean) {
+    this.echo = on
+    if (this.ctx) this.wet.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.1)
+  }
 
   /** Has to be called from a tap: phones don't let a page make sound by itself. */
   private async wake(): Promise<AudioContext> {
@@ -51,16 +74,22 @@ export class Player {
       this.out = this.ctx.createGain()
       this.out.gain.value = 0.8
       this.out.connect(limiter).connect(this.ctx.destination)
+      this.room = this.ctx.createConvolver()
+      this.room.buffer = church(this.ctx)
+      this.wet = this.ctx.createGain()
+      this.wet.gain.value = this.echo ? 1 : 0
+      this.room.connect(this.wet).connect(this.out)
     }
     if (this.ctx.state !== 'running') await this.ctx.resume()
     return this.ctx
   }
 
-  private bank(sound: Sound): Promise<Bank> {
+  private bank(sound: SoundName): Promise<Bank> {
     if (!this.banks.has(sound)) {
       const loading = fetch(`./sounds/${sound}.json`).then(async (r) => {
         if (!r.ok) throw new Error('The sounds could not be loaded. Check the connection and press play again.')
-        return { data: await r.json(), ready: new Map() } as Bank
+        const file = await r.json()
+        return { data: file.notes ?? file, held: file.held ?? null, ready: new Map() } as Bank
       })
       loading.catch(() => this.banks.delete(sound))
       this.banks.set(sound, loading)
@@ -68,7 +97,7 @@ export class Player {
     return this.banks.get(sound)!
   }
 
-  private async prepare(sound: Sound, midis: Iterable<number>) {
+  private async prepare(sound: SoundName, midis: Iterable<number>) {
     const ctx = this.ctx!
     const bank = await this.bank(sound)
     await Promise.all(
@@ -76,7 +105,7 @@ export class Player {
         if (bank.ready.has(m)) return
         const bytes = Uint8Array.from(atob(bank.data[m]), (c) => c.charCodeAt(0))
         const buffer = await ctx.decodeAudioData(bytes.buffer)
-        bank.ready.set(m, sound === 'choir' ? sustain(ctx, buffer) : { buffer })
+        bank.ready.set(m, bank.held ? sustain(ctx, buffer, bank.held) : { buffer })
       }),
     )
     return bank
@@ -88,6 +117,10 @@ export class Player {
       g = this.ctx!.createGain()
       g.gain.value = this.volumes.get(track) ?? 1
       g.connect(this.out)
+      const send = this.ctx!.createGain()
+      send.gain.value = track ? SOUNDS[this.sound(track)].echo : 0.1
+      this.sends.set(track, send)
+      g.connect(send).connect(this.room)
       this.gains.set(track, g)
     }
     return g
@@ -129,10 +162,15 @@ export class Player {
     const run = ++this.run
     const from = this.at
     await this.wake()
-    const wanted: Record<Sound, Set<number>> = { choir: new Set(), piano: new Set() }
-    for (const n of this.performance.notes) wanted[this.sound(n.track)].add(n.midi + this.transpose)
-    await Promise.all((['choir', 'piano'] as Sound[]).filter((s) => wanted[s].size).map((s) => this.prepare(s, wanted[s])))
+    const wanted = new Map<SoundName, Set<number>>()
+    for (const n of this.performance.notes) {
+      const sound = this.sound(n.track)
+      if (!wanted.has(sound)) wanted.set(sound, new Set())
+      wanted.get(sound)!.add(n.midi + this.transpose)
+    }
+    await Promise.all([...wanted].map(([sound, midis]) => this.prepare(sound, midis)))
     if (run !== this.run) return
+    for (const [track, send] of this.sends) if (track) send.gain.value = SOUNDS[this.sound(track)].echo
     this.silence()
     let q = from >= this.performance.length - 1e-3 ? 0 : from
     if (this.loop && (q < this.loop.from - 1e-3 || q >= this.loop.to - 1e-3)) q = this.loop.from
@@ -205,16 +243,79 @@ export class Player {
     const end = Math.min(n.start + (n.staccato ? n.dur * 0.55 : n.dur), stop)
     if (end <= from) return
     const seconds = this.clock!.seconds(end) - this.clock!.seconds(from)
-    this.voice(this.sound(n.track), n.midi + this.transpose, time, seconds, n.velocity, n.track)
+    const sound = this.sound(n.track)
+    if (!SOUNDS[sound].sung) return this.voice(sound, n.midi + this.transpose, time, seconds, n.velocity, n.track)
+    // Does the voice come from another note, and go on to one, without taking breath?
+    const { notes } = this.performance
+    const joined = (at: number) => notes.some((o) => o !== n && o.track === n.track && Math.abs(at - (o.start + o.dur)) < 1e-3)
+    const goes = notes.some((o) => o !== n && o.track === n.track && Math.abs(o.start - (n.start + n.dur)) < 1e-3)
+    this.sing(sound, n.midi + this.transpose, time, seconds, n, from === n.start && joined(n.start), goes && !n.staccato)
   }
 
-  private voice(sound: Sound, midi: number, time: number, seconds: number, velocity: number, track: string) {
+  /** A section of the choir: two groups of singers who are never quite together. */
+  private sing(sound: SoundName, midi: number, time: number, seconds: number, n: PlayedNote, comes: boolean, goes: boolean) {
+    const ctx = this.ctx!
+    void this.bank(sound).then((bank) => {
+      const { gain: level, release } = SOUNDS[sound]
+      const near = nearest(bank, midi)
+      const other = nearest(bank, midi + (midi % 2 ? 2 : -2))
+      const slur = comes && !n.syllable
+      for (const [k, key] of [near, bank.ready.has(other) ? other : near].entries()) {
+        const sample = bank.ready.get(key)
+        if (!sample) continue
+        const start = Math.max(time + (k ? 0.012 + Math.random() * 0.022 : Math.random() * 0.008), ctx.currentTime)
+        const source = ctx.createBufferSource()
+        source.buffer = sample.buffer
+        const tune = 2 ** ((midi - key + (k ? 0.05 : -0.03) + (Math.random() - 0.5) * 0.05) / 12)
+        source.playbackRate.value = tune
+        if (!comes && seconds > 0.35) {
+          // Voices reach a first note from just below.
+          source.playbackRate.setValueAtTime(tune * 0.985, start)
+          source.playbackRate.exponentialRampToValueAtTime(tune, start + 0.13)
+        }
+        if (sample.loop) {
+          source.loop = true
+          ;[source.loopStart, source.loopEnd] = sample.loop
+        }
+        // Soft singing is darker, not only quieter.
+        const colour = ctx.createBiquadFilter()
+        colour.type = 'lowpass'
+        colour.Q.value = 0.3
+        colour.frequency.value = 1400 + 11000 * n.velocity ** 2
+        const gain = ctx.createGain()
+        const peak = n.velocity * level * (k ? 0.5 : 0.8) * (0.95 + Math.random() * 0.1)
+        // Within a word the notes run into each other; a new syllable starts afresh; a phrase with a breath.
+        const attack = slur ? 0.11 : comes ? 0.055 : 0.09
+        const off = Math.max(start + attack, time + seconds - (goes ? 0.01 : 0.05))
+        const g = gain.gain
+        g.setValueAtTime(0, start)
+        if (seconds > 1.1) {
+          // Long notes grow a little and are let go gently.
+          g.linearRampToValueAtTime(peak * 0.84, start + attack)
+          g.linearRampToValueAtTime(peak, start + Math.min(seconds * 0.45, 1.6))
+          g.linearRampToValueAtTime(peak * (goes ? 0.95 : 0.82), off)
+        } else {
+          g.linearRampToValueAtTime(peak, start + attack)
+          g.setValueAtTime(peak, off)
+        }
+        const fade = goes ? 0.13 : release
+        g.linearRampToValueAtTime(0, off + fade)
+        source.connect(colour).connect(gain).connect(this.gain(n.track))
+        // Skip the beginning of the recording, where the singers come in, when they are already singing.
+        source.start(start, slur ? 0.5 + k * 0.3 : comes ? 0.1 : 0)
+        source.stop(off + fade + 0.02)
+        this.keep(source, gain, n.track)
+      }
+    })
+  }
+
+  private voice(sound: SoundName, midi: number, time: number, seconds: number, velocity: number, track: string) {
     const ctx = this.ctx!
     void this.bank(sound).then((bank) => {
       const near = nearest(bank, midi)
       const sample = bank.ready.get(near)
       if (!sample) return
-      const { attack, release, gain: level } = ENVELOPE[sound]
+      const { attack, release, gain: level } = SOUNDS[sound]
       const start = Math.max(time, ctx.currentTime)
       const source = ctx.createBufferSource()
       source.buffer = sample.buffer
@@ -224,7 +325,8 @@ export class Player {
         ;[source.loopStart, source.loopEnd] = sample.loop
       }
       const gain = ctx.createGain()
-      const peak = velocity * level
+      // An organ pipe is as loud as it is, whatever the player feels.
+      const peak = (sound === 'organ' || sound === 'pedal' || sound === 'harpsichord' ? 0.55 + 0.35 * velocity : velocity) * level
       const off = Math.max(start + attack, time + seconds - 0.03)
       gain.gain.setValueAtTime(0, start)
       gain.gain.linearRampToValueAtTime(peak, start + attack)
@@ -318,12 +420,12 @@ function nearest(bank: Bank, midi: number): number {
   return Object.keys(bank.data).map(Number).reduce((a, b) => (Math.abs(b - midi) < Math.abs(a - midi) ? b : a))
 }
 
-/** The samples last about two seconds; blend the middle into itself so that long notes can be held. */
-function sustain(ctx: AudioContext, buffer: AudioBuffer): { buffer: AudioBuffer; loop?: [number, number] } {
+/** Blends the middle of a recording into itself, so that a note can be held as long as it takes. */
+function sustain(ctx: AudioContext, buffer: AudioBuffer, held: [number, number]): { buffer: AudioBuffer; loop?: [number, number] } {
   const rate = buffer.sampleRate
-  const to = Math.floor(Math.min(buffer.duration * 0.62, 2.2) * rate)
-  const fade = Math.floor(to * 0.3)
-  const from = Math.floor(to * 0.4)
+  const to = Math.floor(Math.min(held[1], buffer.duration - 0.05) * rate)
+  const from = Math.floor(held[0] * rate)
+  const fade = Math.floor(Math.min(from * 0.8, (to - from) * 0.45))
   if (from <= fade || to <= from) return { buffer }
   const out = ctx.createBuffer(buffer.numberOfChannels, to, rate)
   for (let c = 0; c < buffer.numberOfChannels; c++) {
@@ -336,4 +438,22 @@ function sustain(ctx: AudioContext, buffer: AudioBuffer): { buffer: AudioBuffer;
     }
   }
   return { buffer: out, loop: [from / rate, to / rate] }
+}
+
+/** The answer of a stone church: a few early walls, then two and a half seconds that lose their brightness first. */
+function church(ctx: AudioContext): AudioBuffer {
+  const rate = ctx.sampleRate
+  const out = ctx.createBuffer(2, Math.floor(2.8 * rate), rate)
+  for (let c = 0; c < 2; c++) {
+    const d = out.getChannelData(c)
+    let low = 0
+    for (let i = Math.floor(0.022 * rate); i < d.length; i++) {
+      const t = i / rate
+      const open = 0.55 * Math.exp(-t * 1.9) + 0.04
+      low += open * ((Math.random() * 2 - 1) - low)
+      d[i] = low * Math.exp(-t * 2.5) * Math.min(1, (t - 0.022) / 0.05)
+    }
+    for (const [t, g] of [[0.019, 0.5], [0.031, 0.36], [0.047, 0.3], [0.063, 0.22]]) d[Math.floor((t + c * 0.0037) * rate)] += g
+  }
+  return out
 }

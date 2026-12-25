@@ -60,6 +60,8 @@ export interface Score {
   tempoChanges: { measure: number; onset: number; tempo: number }[]
 }
 
+export type SoundName = 'women' | 'men' | 'organ' | 'pedal' | 'piano' | 'harpsichord' | 'strings' | 'flute'
+
 export interface PlayedNote {
   track: string
   ids: string[]
@@ -68,6 +70,7 @@ export interface PlayedNote {
   dur: number
   velocity: number
   staccato: boolean
+  syllable: boolean // sung anew, not carried on from the note before
 }
 
 export interface PlayedMeasure {
@@ -501,7 +504,24 @@ function voltasFrom(measures: Measure[], i: number): number[] {
   return out.length ? out : [1]
 }
 
+/** A women's voice, a men's voice, or the instrument its name says. */
+export function soundOf(track: Track, performance: Performance): SoundName {
+  if (track.kind === 'instrument') {
+    if (/pedal/i.test(track.name)) return 'pedal'
+    if (/org(an|el|ão|ano|ue)|órg/i.test(track.name)) return 'organ'
+    if (/harpsi|cravo|cembalo|clave/i.test(track.name)) return 'harpsichord'
+    if (/flut|flaut/i.test(track.name)) return 'flute'
+    if (/viol|cello|string|corda|archi/i.test(track.name)) return 'strings'
+    return 'piano'
+  }
+  if (/ten|bas|men\b|homens|bar[iyí]t/i.test(track.name)) return 'men'
+  if (/sop|alt|women|mulher|cant|trebl|mezzo/i.test(track.name)) return 'women'
+  const own = performance.notes.filter((n) => n.track === track.id)
+  return own.reduce((a, n) => a + n.midi, 0) / (own.length || 1) < 59 ? 'men' : 'women'
+}
+
 export function perform(score: Score, staves: Staff[], repeats = true): Performance {
+  const lyrics = new Set(score.notes.filter((n) => n.el.querySelector('lyric')).map((n) => n.id))
   const who = assignNotes(score, staves)
   const byMeasure = new Map<number, Note[]>()
   for (const n of score.notes) {
@@ -536,7 +556,7 @@ export function perform(score: Score, staves: Staff[], repeats = true): Performa
           twin.ids.push(n.id)
           continue
         }
-        const played: PlayedNote = { track, ids: [n.id], midi: n.midi!, start, dur, velocity: n.velocity, staccato: n.staccato }
+        const played: PlayedNote = { track, ids: [n.id], midi: n.midi!, start, dur, velocity: n.velocity, staccato: n.staccato, syllable: !lyrics.size || lyrics.has(n.id) }
         notes.push(played)
         if (n.tieStart) open.set(k, played)
         else open.delete(k)

@@ -1,7 +1,7 @@
 // Pieces are kept in the browser of this device. Page pictures are stored apart, so that the list opens fast.
 import { createStore, del, entries, get, set } from 'idb-keyval'
 import { strFromU8, unzipSync } from 'fflate'
-import type { Staff } from './score'
+import type { SoundName, Staff } from './score'
 
 export type Balance = 'all' | 'louder' | 'only' | 'without'
 
@@ -21,6 +21,8 @@ export interface Piece {
   tempo: number | null // quarters a minute
   transpose: number
   sound: 'choir' | 'piano'
+  instruments?: Record<string, SoundName> // chosen instead of what the score says
+  dry?: boolean // without the echo of a church
   metronome: boolean
   countIn: boolean
   fermatas: boolean
@@ -191,7 +193,7 @@ export async function refresh(pieces: Piece[], past: Past[]): Promise<number> {
     const there = past.find((s) => s.id === id)?.pieces[Number(n)]
     if (!there?.earlier?.includes(await version(p.xml))) continue
     const found = await pastPiece(id, Number(n))
-    await savePiece({ ...p, xml: found.xml, staves: null, names: {}, mine: null, tune: undefined })
+    await savePiece({ ...p, xml: found.xml, staves: null, names: {}, tune: undefined })
     changed++
   }
   return changed

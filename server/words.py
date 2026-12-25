@@ -126,6 +126,9 @@ def syllables(words: list[Word]) -> list[Syllable]:
             out.append(Syllable(text, left, left + width * len(part[0]), joined=hyphen and bool(out)))
             hyphen = False
     for a, b in zip(out, out[1:]):
+        # The picture reader takes a lone "so" for "SO"; inside a word that can't be, unless all is in capitals.
+        if (a.joins or b.joined) and b.text[:2].upper() == b.text[:2] and re.search(r"[a-z\u00e0-\u00ff]", a.text + b.text[2:]):
+            b.text = b.text.lower()
         a.joins = b.joined = a.joins or b.joined
     if out:
         out[-1].joins = hyphen

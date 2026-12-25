@@ -32,6 +32,11 @@ def test_syllables():
     assert [s.text for s in syllables([Word("a-gi-mus", 0, 0, 80, 9), Word("mam_a", 90, 0, 150, 9)])] == ["a", "gi", "mus", "mam\u203fa"]
 
 
+def test_capitals_inside_a_word_are_misread():
+    row = syllables([Word("nos-SO", 0, 0, 60, 9), Word("cO", 80, 0, 90, 9), Word("SAL-VA-ÇÃO", 100, 0, 200, 9)])
+    assert [s.text for s in row] == ["nos", "so", "cO", "SAL", "VA", "ÇÃO"]
+
+
 def test_verses_stop_where_something_else_begins():
     page = words("Clear in the", 160) + words("mf", 160, 1) + words("Where are his", 195) + words("Printed in Britain", 400)
     assert [[s.text for s in r] for r in rows_below(page, 140, 900, -50, 10)] == [["Clear", "in", "the"], ["Where", "are", "his"]]

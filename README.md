@@ -19,7 +19,7 @@ It needs [uv](https://docs.astral.sh/uv/) and Node 22. The first start downloads
 | `server/app.py` | Uploads, progress and results; also serves the website. The files sent are deleted after an hour at most; the pages stay in the history. |
 | `server/history.py` | What was scanned, as plain files in `~/.local/share/singeasy/history` (or `SINGEASY_HISTORY`), for all devices. |
 | `web/src/lib/score.ts` | The music: which voice sings what, repeats, ties, fermatas, bars that don't add up, corrections. |
-| `web/src/lib/player.ts` | Plays it in the browser with sampled voices and piano. |
+| `web/src/lib/player.ts` | Plays it in the browser with recordings of a choir and instruments. |
 | `web/src/ScoreView.svelte` | The score, the highlighter, the cursor and the controls. [Verovio](https://www.verovio.org) draws the notes. |
 
 Pieces are kept in the browser of the device that opened them, with the corrections made there. The reader keeps
@@ -46,10 +46,12 @@ shared with your other devices, and nobody else, through [Tailscale](https://tai
 
 ## Not read yet
 
-Words under the notes, crescendo hairpins, pedal marks and most tempo markings are not taken from photos and PDFs.
+Crescendo hairpins, pedal marks and most tempo markings are not taken from photos and PDFs.
 They are shown and played, except pedal and hairpins, when a MusicXML file has them.
 
 ## Licences
 
-homr is AGPL-3.0, Verovio LGPL-3.0. The sounds come from FluidR3 (MIT), prepared by midi-js-soundfonts.
+homr is AGPL-3.0, Verovio LGPL-3.0. The choir, organ, strings and flute
+are recordings of the [Sonatina Symphonic Orchestra](https://github.com/peastman/sso) (Mattias Westlund and others, Creative Commons
+Sampling Plus 1.0), prepared by `tools/sounds.py`; piano and harpsichord come from FluidR3 (MIT), by midi-js-soundfonts.
 The example is a chorale by J. S. Bach from the music21 corpus.
