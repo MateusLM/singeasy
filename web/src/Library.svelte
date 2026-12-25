@@ -180,6 +180,7 @@
   let past = $state.raw<Past[] | null>(null)
   let getting = $state('') // the piece or scan being fetched
   let sure = $state('')
+  let unfolded = $state<Record<string, boolean>>({}) // remembered, or any change in a card would fold it again
   const here = $derived(new Map(pieces.filter((p) => p.source).map((p) => [p.source!, p.id])))
 
   async function loadPast() {
@@ -375,7 +376,7 @@
         <h2>Scan history</h2>
         <p class="quiet">Kept by the reader, for all your devices. Opening a piece puts a copy on this one.</p>
         {#each past as s (s.id)}
-          <details class="scan" open={past.length === 1}>
+          <details class="scan" open={unfolded[s.id] ?? past.length === 1} ontoggle={(e) => (unfolded[s.id] = e.currentTarget.open)}>
             <summary>
               <span class="title">{s.name || s.pieces[0]?.title || 'Scan'}</span>
               <span class="quiet">{day(s.created * 1000)}, {s.pieces.length} piece{s.pieces.length === 1 ? '' : 's'} on {s.pages} page{s.pages === 1 ? '' : 's'}</span>

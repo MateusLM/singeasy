@@ -103,7 +103,7 @@ def keep(scan: Scan, starts: list[int], titles: list[str]) -> list[dict]:
         pages = [p for i in group if (p := scan.found[i])]
         title = titles[k].strip() if k < len(titles) else title_of(pages[0])
         if not title:
-            title = scan.name if len(groups) == 1 and scan.name else f"Page {group[0] + 1}"
+            title = (scan.name or "Untitled piece") if len(groups) == 1 else f"Page {group[0] + 1}"
         pieces.append({"title": title, "pages": group, "xml": to_musicxml(pages)})
     history.save(scan.kept, scan.name, sorted(scan.folder.glob("page*.jpg")), pieces, scan.created)
     return pieces
