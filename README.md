@@ -27,17 +27,17 @@ every scan in its history, from where any device can take a copy.
 
 ## The website and the reader apart
 
-`./publish.sh` puts the website on GitHub Pages. The reader has to run elsewhere, with these settings:
+`./publish.sh` puts the website on GitHub Pages. The reader can't run there: it stays on a computer of yours and is
+shared with your other devices, and nobody else, through [Tailscale](https://tailscale.com):
 
-- `SINGEASY_SITES`: the addresses of the websites that may use it, as in `https://someone.github.io`
-- `SINGEASY_KEY`: a secret, so that not everybody can use it
-
-Then write `https://address-of-the-reader/?key=secret` in the website, under "Where pages are read", or open
-`https://website/#reader=` followed by that address, URL-encoded: it asks before using it.
-
-`server/singeasy-reader.service` keeps the reader running on a Linux computer, on port 8094 of that computer only.
-Put the two settings in `~/.config/singeasy/reader.env`. After changing the server's code, restart it:
-`systemctl --user restart singeasy-reader`.
+1. `~/.config/singeasy/reader.env`: `SINGEASY_OWNER`, your Tailscale account, the only one let in, and `SINGEASY_SITES`,
+   the address of the website, as in `https://someone.github.io`.
+2. `server/singeasy-reader.service` keeps it running on a Linux computer, on port 8094 of that computer only. That matters:
+   the reader believes what Tailscale's proxy says about the visitor. After changing the server's code, restart it with
+   `systemctl --user restart singeasy-reader`.
+3. `tailscale serve --bg --https=8445 http://127.0.0.1:8094`
+4. `~/.config/singeasy/site.env`: `VITE_READER=https://your-computer.your-tailnet.ts.net:8445`, built into the website by
+   `./publish.sh`.
 
 ## Tests
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    Gone, deletePast, divide, forget, history, isMusicXml, listPieces, newPiece, pastPicture, pastPiece, picture, readMusicXml, readerAddress, savePages, savePiece, send, setReaderAddress, wait,
+    Gone, deletePast, divide, forget, history, isMusicXml, listPieces, newPiece, pastPicture, pastPiece, picture, readMusicXml, savePages, savePiece, send, wait,
     type MusicPage, type Past, type Piece, type Scan,
   } from './lib/library'
   import { openingTune, parseXml, readScore } from './lib/score'
@@ -9,7 +9,7 @@
   import Tune from './Tune.svelte'
   import Voices from './Voices.svelte'
 
-  let { open, offered = '' }: { open: (id: string) => void; offered?: string } = $props()
+  let { open }: { open: (id: string) => void } = $props()
 
   let pieces = $state.raw<Piece[]>([])
   let loaded = $state(false)
@@ -192,8 +192,7 @@
       why = ''
     } catch (e) {
       past = null
-      // Without an address, a page that isn't served by a reader has nobody to ask.
-      why = readerAddress() ? (e as Error).message : 'none'
+      why = (e as Error).message
     }
     looking = false
   }
@@ -254,33 +253,6 @@
     open(await keep(xml, 'Example', [], []))
   }
 
-  let address = $state(readerAddress())
-  // A link may offer a reader, but photos only go there once the person says so.
-  let answered = $state('')
-  const offer = $derived.by(() => {
-    if (!offered || offered === answered || offered === address) return ''
-    try {
-      const u = new URL(offered)
-      return u.protocol === 'https:' ? u.host : ''
-    } catch {
-      return ''
-    }
-  })
-  function accept() {
-    address = offered
-    saveAddress()
-  }
-  function saveAddress() {
-    error = ''
-    try {
-      setReaderAddress(address)
-      address = readerAddress()
-      void loadPast()
-    } catch {
-      error = 'That is not a web address. It should look like https://reader.example'
-    }
-  }
-
   const COLOURS = ['#ff5c8f', '#ffa51f', '#1fc29a', '#5f7dff']
   const colour = (id: string) => COLOURS[[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % COLOURS.length]
   const day = (t: number) => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
@@ -296,13 +268,6 @@
     </div>
   </header>
 
-  {#if offer}
-    <section class="offer" aria-label="Reader">
-      <p>Send your photos and PDFs to <strong>{offer}</strong> to be read?</p>
-      <button class="main" onclick={accept}>Use this reader</button>
-      <button onclick={() => (answered = offered)}>No</button>
-    </section>
-  {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
   <section class="add" aria-label="Add a score">
@@ -385,9 +350,7 @@
       <section aria-label="Scan history">
         <h2>Scan history</h2>
         {#if looking}
-          <p class="quiet" role="status">Asking the reader. If the browser asks to reach devices on your local network, allow it.</p>
-        {:else if why === 'none'}
-          <p class="quiet">This device is not connected to your reader yet. Scan its QR code, or write its address below, to see what you scanned before.</p>
+          <p class="quiet" role="status">Asking your PC. If the browser asks to reach devices on your local network, allow it.</p>
         {:else if why}
           <p class="quiet">{why}</p>
           <button class="again" onclick={loadPast}>Try again</button>
@@ -398,7 +361,7 @@
     {:else}
       <section aria-label="Scan history">
         <h2>Scan history</h2>
-        <p class="quiet">Kept by the reader, for all your devices. Opening a piece puts a copy on this one.</p>
+        <p class="quiet">Kept on your PC, for all your devices. Opening a piece puts a copy on this one.</p>
         {#each past as s (s.id)}
           <details class="scan" open={unfolded[s.id] ?? past.length === 1} ontoggle={(e) => (unfolded[s.id] = e.currentTarget.open)}>
             <summary>
@@ -425,16 +388,12 @@
         {/each}
       </section>
     {/if}
-    <details class="where">
-      <summary>Where pages are read</summary>
-      <label>Address of the reader <input type="url" placeholder="The same place as this page" bind:value={address} onchange={saveAddress} /></label>
-      <p class="quiet">Photos and PDFs are sent there to be read, and kept there in your scan history until you delete them.</p>
-    </details>
   {/if}
 </main>
 
 <style>
   header { position: relative; background: linear-gradient(170deg, var(--lift), var(--night) 72%); color: var(--on-night); overflow: hidden; }
+  main { padding-bottom: 3rem; }
   .art { height: 13.5rem; margin-top: env(safe-area-inset-top); }
   .art.low { height: 8.5rem; }
   .words { max-width: 64rem; margin: 0 auto; padding: 1rem 1.25rem 4.6rem; }
@@ -442,9 +401,8 @@
   header p { font-size: 1.3rem; line-height: 1.3; margin: 0.6rem 0 0; color: var(--on-night-soft); }
   main > :global(:not(header)) { max-width: 64rem; margin-inline: auto; }
   main > .error { margin: 0 1.25rem 1rem; }
-  .add, .offer { position: relative; background: var(--paper); border-radius: 1.4rem; padding: 1.25rem; margin: -3.2rem 0.75rem 1.75rem; box-shadow: 0 1rem 2.5rem -1.2rem #17153a66; }
-  .offer + .add, .error + .add { margin-top: 0; }
-  .offer p { margin: 0 0 0.8rem; overflow-wrap: anywhere; font-size: 1.15rem; }
+  .add { position: relative; background: var(--paper); border-radius: 1.4rem; padding: 1.25rem; margin: -3.2rem 0.75rem 1.75rem; box-shadow: 0 1rem 2.5rem -1.2rem #17153a66; }
+  .error + .add { margin-top: 0; }
   .pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.6rem; }
   .pick .button { min-height: 3.5rem; font-size: 1.125rem; }
   .pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -462,7 +420,7 @@
   .reading .quiet { font: inherit; margin: 0.8rem 0 0.4rem; }
   section > h2 { font: 500 1.75rem/1.2 var(--serif); margin: 0 0 0.8rem; }
   .add h2 + .quiet { margin: -0.4rem 0 1rem; }
-  section:not(.add, .offer) { padding: 0 1.25rem; }
+  section:not(.add) { padding: 0 1.25rem; }
   .split { list-style: none; margin: 0 0 1rem; padding: 0; }
   .split li { display: flex; gap: 0.9rem; padding: 0.35rem 0 0.35rem 1.75rem; }
   .split li.start { padding: 1rem 0 0.35rem; border-top: 1px solid var(--line); }
@@ -494,12 +452,9 @@
   .scan-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.7rem 1.1rem 1.1rem; }
   .again { background: var(--paper); }
   .danger { color: #a3123f; }
-  .where { padding: 1.5rem 1.25rem 3rem; }
-  .where summary { cursor: pointer; padding: 0.7rem 0; color: var(--soft); }
-  .where input { display: block; width: 100%; margin-top: 0.3rem; }
   @media (min-width: 48rem) {
     .art { height: max(17rem, 13.2vw); }
     .art.low { height: max(11rem, 13.2vw); }
-    .add, .offer { margin-inline: max(1.25rem, calc((100% - 64rem) / 2)); padding: 1.6rem; }
+    .add { margin-inline: max(1.25rem, calc((100% - 64rem) / 2)); padding: 1.6rem; }
   }
 </style>

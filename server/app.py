@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,7 +28,8 @@ SITE = Path(__file__).parent.parent / "web" / "dist"
 MAX_BYTES = 60 * 1024 * 1024
 KEEP_SECONDS = 60 * 60
 REST_SECONDS = 5 * 60  # the reading models take gigabytes: let go of them when nobody is scanning
-KEY = os.environ.get("SINGEASY_KEY", "")
+# The Tailscale account that may use this reader; without it, everybody who can reach it may
+OWNER = os.environ.get("SINGEASY_OWNER", "")
 # Pages on other addresses that may use this reader, as in https://someone.github.io
 SITES = os.environ.get("SINGEASY_SITES", "").split()
 
@@ -62,16 +64,22 @@ async def lifespan(_: FastAPI):
         shutil.rmtree(scan.folder, ignore_errors=True)
 
 
-def check_key(x_key: str = Header("")) -> None:
-    """Reading takes a lot of computing: on the internet, set SINGEASY_KEY so that not everybody can use it."""
-    if KEY and not secrets.compare_digest(x_key.encode(), KEY.encode()):
-        raise HTTPException(401, "The reader did not accept the key in its address.")
+def check_visitor(
+    origin: str = Header(""), host: str = Header(""), tailscale_user_login: str = Header("")
+) -> None:
+    """Only the owner, as told by Tailscale: its proxy adds the account and drops what a visitor wrote there.
+    The server itself has to listen on this computer only, or anybody could write that header."""
+    if OWNER and not secrets.compare_digest(tailscale_user_login.encode(), OWNER.encode()):
+        raise HTTPException(403, "This reader belongs to another Tailscale account.")
+    # Other websites open in the same browser have no business here.
+    if origin and origin not in SITES and urlsplit(origin).netloc != host:
+        raise HTTPException(403, "This website may not use this reader.")
 
 
 app = FastAPI(title="Singeasy", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-api = APIRouter(prefix="/api", dependencies=[Depends(check_key)])
+api = APIRouter(prefix="/api", dependencies=[Depends(check_visitor)])
 if SITES:
-    app.add_middleware(CORSMiddleware, allow_origins=SITES, allow_methods=["GET", "POST", "DELETE"], allow_headers=["X-Key", "Content-Type"])
+    app.add_middleware(CORSMiddleware, allow_origins=SITES, allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type"])
 
 
 def rest() -> None:

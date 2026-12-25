@@ -72,43 +72,32 @@ export async function readMusicXml(file: File): Promise<string> {
   return strFromU8(files[name])
 }
 
-// The reader is a separate program. It serves this page too when it runs at home; a page on GitHub needs its address,
-// written as https://reader.example/?key=secret
-const PLACE = 'singeasy-reader'
-export const readerAddress = () => localStorage.getItem(PLACE) ?? import.meta.env.VITE_READER ?? ''
-export function setReaderAddress(address: string) {
-  const a = address.trim()
-  if (a) localStorage.setItem(PLACE, new URL(/^https?:/.test(a) ? a : `https://${a}`).href)
-  else localStorage.removeItem(PLACE)
-}
+// The reader is a separate program. It serves this page too when it runs at home; a page on GitHub is built with its address.
+const READER = import.meta.env.VITE_READER && location.protocol === 'https:' ? new URL(import.meta.env.VITE_READER).origin : ''
+const away = READER !== '' && READER !== location.origin
 
-export const NO_READER = 'This page has no reader yet. Write its address under “Where pages are read”.'
+const NO_READER = 'This page has no reader, so it can only open MusicXML files.'
 
 export class Gone extends Error {}
 
 async function call(path: string, init: RequestInit = {}): Promise<Response> {
-  const home = readerAddress() ? new URL(readerAddress()) : null
-  const key = home?.searchParams.get('key')
-  if (key) init = { ...init, headers: { ...init.headers, 'X-Key': key } }
   let r: Response
   try {
-    r = await fetch(home ? home.origin + path : path, init)
+    r = await fetch(away ? READER + path : path, init)
   } catch {
-    // A website without a reader, such as GitHub Pages, may just hang up on an upload.
-    if (!home && init.method === 'POST' && navigator.onLine && !/^(localhost|[\d.]+)$/.test(location.hostname)) throw new Error(NO_READER)
-    if (home) {
+    if (away) {
       // Browsers ask before a public page may reach a private computer, and only say "failed" when it was refused.
       const asked = await navigator.permissions?.query({ name: 'local-network-access' as PermissionName }).then((p) => p.state, () => '')
       if (asked === 'denied')
-        throw new Error('This browser is not letting the page reach your reader. Open the settings of this page, beside its address, and allow access to the local network.')
-      throw new Error(`The reader at ${home.hostname} can’t be reached. Its computer has to be on, and Tailscale connected on this device.`)
+        throw new Error('This browser is not letting the page reach your PC. Open the settings of this page, beside its address, and allow access to the local network.')
+      throw new Error('Your PC can’t be reached. It has to be on, and Tailscale connected on this device.')
     }
     throw new Error('The reader can’t be reached. Check that this device is connected and the server is running.')
   }
   if (!r.ok) {
     if (r.status === 404 && init.method !== 'POST') throw new Gone('The reader no longer has these pages. Send them again.')
     const detail = await r.json().then((j) => j.detail, () => null)
-    if (detail === null && !home && init.method === 'POST')
+    if (detail === null && !away && init.method === 'POST')
       throw new Error(NO_READER)
     throw new Error(typeof detail === 'string' ? detail : `The reader answered with an error (${r.status}).`)
   }

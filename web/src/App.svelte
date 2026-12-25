@@ -5,14 +5,9 @@
   import { loadPiece, savePiece, type Piece } from './lib/library'
 
   let piece = $state.raw<Piece | null>(null)
-  let offered = $state('') // a reader's address, from a link or a QR code
 
   // The open piece is in the address, so that the phone's back button returns to the list.
   async function route() {
-    if (location.hash.startsWith('#reader=')) {
-      offered = decodeURIComponent(location.hash.slice(8))
-      history.replaceState(null, '', location.pathname) // it holds a key: keep it out of the history
-    }
     const id = location.hash.slice(1)
     const found = id ? await loadPiece(id) : null
     if (found) {
@@ -22,6 +17,7 @@
     piece = found ?? null
   }
   onMount(route)
+  localStorage.removeItem('singeasy-reader') // earlier versions kept an address and a key there
 </script>
 
 <svelte:window onhashchange={route} />
@@ -31,5 +27,5 @@
     <ScoreView saved={piece} close={() => (location.hash = '')} />
   {/key}
 {:else}
-  <Library open={(id) => (location.hash = id)} {offered} />
+  <Library open={(id) => (location.hash = id)} />
 {/if}

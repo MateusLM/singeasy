@@ -3,6 +3,9 @@
 # The reader isn't part of it: GitHub can't run it.
 set -euo pipefail
 cd "$(dirname "$0")"
+# The address of the reader, as in VITE_READER=https://pc.example.ts.net:8445. It isn't secret, only personal.
+settings="${XDG_CONFIG_HOME:-$HOME/.config}/singeasy/site.env"
+[ -f "$settings" ] && { set -a; . "$settings"; set +a; }
 npm --prefix web run check && npm --prefix web test && npm --prefix web run build
 remote="$(git remote get-url origin)"
 out="$(mktemp -d)"

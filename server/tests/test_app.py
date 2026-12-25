@@ -57,7 +57,15 @@ def test_a_page_without_music_and_rest_afterwards(client, monkeypatch):
     assert "No staves" in finish(client, send(client, ("blank.png", out.getvalue(), "image/png")))["error"]
 
 
-def test_the_key(client, monkeypatch):
-    monkeypatch.setattr(server, "KEY", "secret")
-    assert client.get("/api/scans/x").status_code == 401
-    assert client.get("/api/scans/x", headers={"X-Key": "secret"}).status_code == 404
+def test_only_the_owner_and_known_websites(client, monkeypatch):
+    def ask(**headers):
+        return client.get("/api/scans/x", headers={k.replace("_", "-"): v for k, v in headers.items()}).status_code
+
+    assert ask() == 404  # allowed in, but there is no such scan
+    assert ask(origin="http://testserver") == 404
+    assert ask(origin="https://evil.example") == 403
+    monkeypatch.setattr(server, "SITES", ["https://me.github.io"])
+    assert ask(origin="https://me.github.io") == 404
+    monkeypatch.setattr(server, "OWNER", "me@example.com")
+    assert ask() == ask(tailscale_user_login="you@example.com") == 403
+    assert ask(tailscale_user_login="me@example.com") == 404
