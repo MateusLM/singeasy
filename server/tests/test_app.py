@@ -1,4 +1,5 @@
 import io
+import multiprocessing
 import time
 
 import pytest
@@ -39,7 +40,8 @@ def test_a_broken_pdf(client):
     assert s["state"] == "failed" and "PDF" in s["error"]
 
 
-def test_a_page_without_music(client):
+def test_a_page_without_music_and_rest_afterwards(client, monkeypatch):
+    monkeypatch.setattr(server, "REST_SECONDS", 1)
     out = io.BytesIO()
     Image.new("RGB", (1200, 1600), "white").save(out, "PNG")
     key = send(client, ("blank.png", out.getvalue(), "image/png"))
@@ -48,6 +50,11 @@ def test_a_page_without_music(client):
     assert client.get(f"/api/scans/{key}/pages/0").headers["content-type"] == "image/jpeg"
     client.delete(f"/api/scans/{key}")
     assert client.get(f"/api/scans/{key}").status_code == 404
+    assert multiprocessing.active_children()
+    time.sleep(3)
+    assert server.reader is None and not multiprocessing.active_children()
+    # and it wakes up again
+    assert "No staves" in finish(client, send(client, ("blank.png", out.getvalue(), "image/png")))["error"]
 
 
 def test_the_key(client, monkeypatch):

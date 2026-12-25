@@ -98,6 +98,11 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
   } catch {
     // A website without a reader, such as GitHub Pages, may just hang up on an upload.
     if (!home && init.method === 'POST' && navigator.onLine && !/^(localhost|[\d.]+)$/.test(location.hostname)) throw new Error(NO_READER)
+    if (home)
+      throw new Error(
+        `The reader at ${home.hostname} can’t be reached. Check that its computer is on and that Tailscale is connected on this device. ` +
+          'If the browser asked to reach devices on your local network, it has to be allowed in the settings of this page.',
+      )
     throw new Error('The reader can’t be reached. Check that this device is connected and the server is running.')
   }
   if (!r.ok) {

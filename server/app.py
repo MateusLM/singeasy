@@ -22,6 +22,7 @@ from reader import MAX_PAGES, Reader, UnreadableFile, prepare
 SITE = Path(__file__).parent.parent / "web" / "dist"
 MAX_BYTES = 60 * 1024 * 1024
 KEEP_SECONDS = 60 * 60
+REST_SECONDS = 5 * 60  # the reading models take gigabytes: let go of them when nobody is scanning
 KEY = os.environ.get("SINGEASY_KEY", "")
 # Pages on other addresses that may use this reader, as in https://someone.github.io
 SITES = os.environ.get("SINGEASY_SITES", "").split()
@@ -42,6 +43,7 @@ class Scan:
 scans: dict[str, Scan] = {}
 queue = ThreadPoolExecutor(1)  # one score at a time; its pages already use several cores
 reader: Reader | None = None
+last_used = 0.0
 lock = threading.Lock()
 
 
@@ -67,6 +69,22 @@ if SITES:
     app.add_middleware(CORSMiddleware, allow_origins=SITES, allow_methods=["GET", "POST", "DELETE"], allow_headers=["X-Key"])
 
 
+def rest() -> None:
+    global reader
+    if reader and time.time() - last_used >= REST_SECONDS:
+        reader.close()
+        reader = None
+
+
+def rest_later() -> None:
+    global last_used
+    last_used = time.time()
+    # Through the queue, so that it never happens during a scan.
+    timer = threading.Timer(REST_SECONDS + 0.1, lambda: queue.submit(rest))
+    timer.daemon = True
+    timer.start()
+
+
 def work(scan: Scan, files: list[Path]) -> None:
     global reader
     try:
@@ -89,6 +107,8 @@ def work(scan: Scan, files: list[Path]) -> None:
         traceback.print_exc()
         reader = None  # a crashed worker breaks its whole pool
         scan.state, scan.error = "failed", f"The page could not be read ({type(e).__name__}). Try a sharper photo."
+    finally:
+        rest_later()
 
 
 def forget_old() -> None:
