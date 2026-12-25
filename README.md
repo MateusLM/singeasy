@@ -30,7 +30,12 @@ Pieces are kept in the browser of the device that opened them; nothing is stored
 - `SINGEASY_SITES`: the addresses of the websites that may use it, as in `https://someone.github.io`
 - `SINGEASY_KEY`: a secret, so that not everybody can use it
 
-Then write `https://address-of-the-reader/?key=secret` in the website, under "Where pages are read".
+Then write `https://address-of-the-reader/?key=secret` in the website, under "Where pages are read", or open
+`https://website/#reader=` followed by that address, URL-encoded: it asks before using it.
+
+`server/singeasy-reader.service` keeps the reader running on a Linux computer, on port 8094 of that computer only.
+Put the two settings in `~/.config/singeasy/reader.env`. After changing the server's code, restart it:
+`systemctl --user restart singeasy-reader`.
 
 ## Tests
 

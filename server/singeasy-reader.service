@@ -1,0 +1,20 @@
+[Unit]
+Description=Singeasy reader (sheet music to MusicXML)
+After=network.target
+
+[Service]
+WorkingDirectory=%h/Desktop/singeasy/server
+EnvironmentFile=%h/.config/singeasy/reader.env
+ExecStart=%h/Desktop/singeasy/server/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8094 --log-level warning
+Restart=on-failure
+RestartSec=5
+# Reading a score is never urgent: everything else on this computer goes first.
+Nice=15
+CPUWeight=20
+IOSchedulingClass=idle
+MemoryHigh=8G
+MemoryMax=12G
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

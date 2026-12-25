@@ -6,6 +6,7 @@ they are written afterwards, in order, because each page continues the time sign
 
 import copy
 import os
+import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -71,6 +72,7 @@ def prepare(files: list[Path], out: Path) -> list[Path]:
 
 def _start_worker(slots) -> None:
     """Keep each worker on its own cores, so that they don't fight over them."""
+    sys.stderr = open(os.devnull, "w")  # homr describes every step; errors still reach the server
     slot = slots.get()
     if hasattr(os, "sched_setaffinity"):
         cores = sorted(os.sched_getaffinity(0))

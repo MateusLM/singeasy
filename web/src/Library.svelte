@@ -3,7 +3,7 @@
   import { isMusicXml, listPieces, newPiece, readerAddress, readMusicXml, savePages, savePiece, scan, setReaderAddress, type Piece } from './lib/library'
   import { parseXml, readScore } from './lib/score'
 
-  let { open }: { open: (id: string) => void } = $props()
+  let { open, offered = '' }: { open: (id: string) => void; offered?: string } = $props()
 
   let pieces = $state.raw<Piece[]>([])
   let loaded = $state(false)
@@ -84,6 +84,21 @@
   }
 
   let address = $state(readerAddress())
+  // A link may offer a reader, but photos only go there once the person says so.
+  let answered = $state('')
+  const offer = $derived.by(() => {
+    if (!offered || offered === answered || offered === address) return ''
+    try {
+      const u = new URL(offered)
+      return u.protocol === 'https:' ? u.host : ''
+    } catch {
+      return ''
+    }
+  })
+  function accept() {
+    address = offered
+    saveAddress()
+  }
   function saveAddress() {
     error = ''
     try {
@@ -104,6 +119,13 @@
     <p>Singing is easy once you can hear your part. Photograph the score and listen.</p>
   </header>
 
+  {#if offer}
+    <section class="offer" aria-label="Reader">
+      <p>Send your photos and PDFs to <strong>{offer}</strong> to be read?</p>
+      <button class="main" onclick={accept}>Use this reader</button>
+      <button onclick={() => (answered = offered)}>No</button>
+    </section>
+  {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
   <section class="add" aria-label="Add a score">
@@ -172,6 +194,9 @@
   h1 { font: 500 3.25rem/1 var(--serif); margin: 0; letter-spacing: -0.02em; }
   header p { font-size: 1.25rem; margin: 0.5rem 0 0; }
   .add { background: var(--paper); margin: 1.75rem -1.25rem 2rem; padding: 1.25rem; }
+  .offer { margin: 1.5rem 0 0; }
+  .offer p { margin: 0 0 0.6rem; overflow-wrap: anywhere; }
+  .offer button:not(.main) { background: var(--paper); }
   .pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.6rem; }
   .pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
   .pick label:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
