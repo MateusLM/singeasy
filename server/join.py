@@ -568,7 +568,10 @@ def compose(pages: list, write: Callable[[list, list], ET.Element], last_times: 
     most = max(len(x.voices) for x in lines)
     fullest = [[kind_of(v) for v in x.voices] for x in lines if len(x.voices) == most]
     full = [Counter(kinds[i] for kinds in fullest).most_common(1)[0][0] for i in range(most)]
-    choir = most == 4 and full[0].clef == "G" and full[1].clef != "F" and full[3].clef == "F"
+    # By hand all four voices are often written in the treble clef, which men sing an octave lower.
+    by_hand = all(getattr(page, "handwritten", False) for page in pages)
+    trebles = by_hand and most == 4 and all(k.clef == "G" for k in full)
+    choir = trebles or (most == 4 and full[0].clef == "G" and full[1].clef != "F" and full[3].clef == "F")
     names = SATB if choir else ["Voice"] * most
     keyboard = next((x.keyboard for x in lines if x.keyboard), "Piano")
 
@@ -604,6 +607,9 @@ def compose(pages: list, write: Callable[[list, list], ET.Element], last_times: 
                     partner = singer ^ 1
                     first = singer % 2 == 0 if partner in singers else True
                     own = divide(part, first) if partner in singers else copy.deepcopy(part)
+                    _octave(own, singer)
+                elif trebles and singer >= 2:
+                    own = copy.deepcopy(part)
                     _octave(own, singer)
                 if verses := label.verses.get(singer):
                     own = copy.deepcopy(own)

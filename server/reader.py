@@ -9,16 +9,19 @@ import json
 import os
 import re
 import sys
+import traceback
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from multiprocessing import get_context
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
+import handwriting
 from join import after_preview, compose, is_noise
 from reread import VIEWS, choose, judge
 from words import Word, words_in_pdf
@@ -122,6 +125,9 @@ class Page:
     texts: list[Text]
     title: str
     words: list[Word] = field(default_factory=list)
+    handwritten: bool = False
+    unit: float = 0  # the space between two staff lines, on the page's picture
+    signatures: list[int] = field(default_factory=list)  # the keys that were seen, where one is drawn
 
 
 def _read_texts(image) -> tuple[list[Text], list[Word]]:
@@ -148,9 +154,9 @@ def _read_texts(image) -> tuple[list[Text], list[Word]]:
     return lines, words
 
 
-def _read_staff(debug, number: int, staff, image, regions, config, to_input, choir: bool) -> list:
-    """The symbols of a staff; looks again, in other ways, where the first reading is impossible."""
-    import numpy as np
+def _read_staff(debug, number: int, staff, image, regions, config, to_input, choir: bool, every: bool = False) -> list:
+    """The symbols of a staff; looks again, in other ways, where the first reading is impossible. With every,
+    all the readings, for others to decide."""
     from homr.number_recognition import read_numbers
     from homr.staff_parsing import _clean_up_voice, _get_symbol_center, prepare_staff_image
     from homr.staff_parsing_tromr import parse_staff_tromr
@@ -169,6 +175,8 @@ def _read_staff(debug, number: int, staff, image, regions, config, to_input, cho
         return _clean_up_voice(found)
 
     first = read()
+    if every:
+        return [r for r in (first, *(read(view) for view in VIEWS)) if r]
     try:
         if not first or not choir or after_preview(first) or not sum(judge(first, _write)[0]):
             return first
@@ -200,6 +208,12 @@ def _read_page(path: str) -> Page | None:
     config = Config()
     config.use_gpu_inference = False
     # homr can join the lines itself, but only when they all show the same staves.
+    if handwriting.is_handwritten([s for system in systems for s in system.staffs]):
+        try:
+            if page := _read_handwritten(debug, image, systems, config, to_input, name):
+                return page
+        except Exception:  # noqa: BLE001 - then it is read like print
+            traceback.print_exc()
     regions = StaffRegions(systems)
     lines, number = [], 0
     for system in systems:
@@ -221,6 +235,11 @@ def _read_page(path: str) -> Page | None:
                 )  # fmt: skip
         if line:
             lines.append(line)
+    texts, words = _all_words(image, path, to_input)
+    return Page(lines, texts, name, words) if lines else None
+
+
+def _all_words(image, path: str, to_input) -> tuple[list[Text], list[Word]]:
     try:
         texts, words = _read_texts(image)
     except Exception:  # noqa: BLE001 - only the labels and the lyrics are lost
@@ -232,7 +251,68 @@ def _read_page(path: str) -> Page | None:
     else:
         moved = [(w, *to_input((w.left, w.top)), *to_input((w.right, w.bottom))) for w in words]
         words = [Word(w.text, *(float(x) for x in place)) for w, *place in moved]
-    return Page(lines, texts, name, words) if lines else None
+    return texts, words
+
+
+def _understand(lines: list[list[list]], unit: float) -> list[list[list]]:
+    """What the staves say, from several readings of each."""
+    clefs = handwriting.find_clefs(lines, unit)
+    readings = [r for line in lines for own in line for r in own]
+    time = handwriting.find_time(readings)
+    beats = re.fullmatch(r"timeSignature(\d+)/(\d+)", time or "")
+    known = (beats[1], beats[2]) if beats else None
+
+    def write(staves: list, times: list) -> ET.Element:
+        return _write(staves, times or [known] * len(staves) if known else times)
+
+    out = [
+        [
+            choose([handwriting.in_time(handwriting.in_clef(r, clef), time) for r in own], write, vote=True)
+            for own, clef in zip(line, signs, strict=True)
+        ]
+        for line, signs in zip(lines, clefs, strict=True)
+    ]
+    sign = next((s for r in readings for s in r if s.rhythm.startswith("timeSignature")), None)
+    if beats and sign:
+        full = int(beats[1]) * 4 / int(beats[2])
+        out = [handwriting.in_step(line, full, unit, i == 0, i == len(out) - 1) for i, line in enumerate(out)]
+        out[0] = [handwriting.with_time(symbols, sign, time) for symbols in out[0]]
+    return out
+
+
+def _read_handwritten(debug, image, systems, config, to_input, name: str) -> Page | None:
+    """A page written by hand: every staff read five times, and what they mean found from all together."""
+    from homr.model import MultiStaff
+    from homr.staff_regions import StaffRegions
+
+    staffs = handwriting.single_staffs(systems)
+    regions = StaffRegions([MultiStaff([s], []) for s in staffs])
+    groups = handwriting.lines(image, staffs)
+    number, readings = 0, []
+    for group in groups:
+        readings.append([])
+        for staff in group:
+            readings[-1].append(_read_staff(debug, number, staff, image, regions, config, to_input, True, every=True))
+            number += 1
+    kept = [(g, r) for g, r in zip(groups, readings, strict=True) if all(r)]
+    if not kept:
+        return None
+    unit = float(np.median([to_input((0, s.average_unit_size))[1] - to_input((0, 0))[1] for s in staffs]))
+    kept = [(g, [[handwriting.plain(r) for r in own] for own in line]) for g, line in kept]
+    understood = _understand([line for _, line in kept], unit)
+    out = [
+        [
+            Stave(
+                symbols, False, s.min_y, s.max_y, s.min_x,
+                tuple(map(float, (*to_input((s.min_x, s.min_y)), *to_input((s.max_x, s.max_y))))),
+            )
+            for s, symbols in zip(group, line, strict=True)
+        ]
+        for (group, _), line in zip(kept, understood, strict=True)
+    ]  # fmt: skip
+    texts, words = _read_texts(image)
+    seen = [handwriting.signature(r) for _, line in kept for own in line if handwriting.is_drawn(own) for r in own]
+    return Page(out, texts, name, words, handwritten=True, unit=unit, signatures=[k for k in seen if k])
 
 
 class Reader:
@@ -305,10 +385,26 @@ def tempo_of(page: Page, root: ET.Element) -> float | None:
     return marks[0] * 4 / kind
 
 
+def _in_one_key(pages: list[Page]) -> list[Page]:
+    """By hand the key is only written now and then: it is looked for in the whole piece."""
+    if not all(p.handwritten for p in pages):
+        return pages
+    key = handwriting.find_key(
+        [[s.symbols for s in line] for p in pages for line in p.systems],
+        [k for p in pages for k in p.signatures],
+        pages[-1].unit,
+    )
+    return [
+        replace(p, systems=[[replace(s, symbols=handwriting.in_key(s.symbols, key)) for s in line] for line in p.systems])
+        for p in pages
+    ]
+
+
 def to_musicxml(pages: list[Page]) -> str:
     """One piece, from the pages it is on."""
     from homr.music_xml_generator import last_time_signatures
 
+    pages = _in_one_key(pages)
     root = compose(pages, _write, last_time_signatures)
     work = ET.Element("work")
     ET.SubElement(work, "work-title").text = title_of(pages[0])

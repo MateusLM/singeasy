@@ -21,6 +21,7 @@ It needs [uv](https://docs.astral.sh/uv/) and Node 22. The first start downloads
 |---|---|
 | `server/reader.py` | Turns photos and PDF pages into MusicXML with [homr](https://github.com/liebharc/homr), several pages at once. |
 | `server/join.py` | Joins the pages. Choir scores hide silent staves, so parts are matched by clef and type, and hidden ones get rests. |
+| `server/handwriting.py` | Pages written by hand: reads each staff five times, takes what most readings agree on, and finds the clefs, key and beats from the whole page. |
 | `server/app.py` | Uploads, progress and results; also serves the website. The files sent are deleted after an hour at most; the pages stay in the history. |
 | `server/history.py` | What was scanned, as plain files in `~/.local/share/singeasy/history` (or `SINGEASY_HISTORY`), for all devices. |
 | `web/src/lib/score.ts` | The music: which voice sings what, repeats, ties, fermatas, bars that don't add up, corrections. |
@@ -52,6 +53,7 @@ shared with your other devices, and nobody else, through [Tailscale](https://tai
 
 ## Not read yet
 
+Handwriting is read much less well than print: always check it against the paper.
 Crescendo hairpins, pedal marks and most tempo markings are not taken from photos and PDFs.
 They are shown and played, except pedal and hairpins, when a MusicXML file has them.
 

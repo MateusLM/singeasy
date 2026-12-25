@@ -10,6 +10,7 @@ import re
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable
+from difflib import SequenceMatcher
 from fractions import Fraction
 
 import cv2
@@ -112,8 +113,24 @@ def judge(symbols: list, write: Callable[[list, list], ET.Element]) -> tuple[lis
     return marks, texts, exact
 
 
-def choose(readings: list[list], write: Callable[[list, list], ET.Element]) -> list:
-    """The best of several readings of a staff, bar by bar when they have the same bars."""
+def _elect(same: list, size: int) -> list:
+    """Each bar as most readings have it, or nearly; one that is exactly full counts for more."""
+    out: list = []
+    for i in range(size):
+        texts = [j[3][i].split() for j in same]
+
+        def worth(j: tuple, i: int = i, texts: list = texts) -> float:
+            own = j[3][i].split()
+            like = sum(SequenceMatcher(None, own, t, autojunk=False).ratio() for t in texts)
+            return like + (3 if j[4][i] and not j[2][i] else 0)
+
+        out += copy.deepcopy(max(same, key=worth)[1][i])
+    return out
+
+
+def choose(readings: list[list], write: Callable[[list, list], ET.Element], vote: bool = False) -> list:
+    """The best of several readings of a staff, bar by bar when they have the same bars. With vote, no
+    reading is trusted more than the others."""
     judged = [(r, bars_of(r), *judge(r, write)) for r in readings]
     judged = [j for j in judged if j[2] and len(j[1]) == len(j[2])] or judged
     size = Counter(len(j[1]) for j in judged).most_common(1)[0][0]
@@ -124,6 +141,8 @@ def choose(readings: list[list], write: Callable[[list, list], ET.Element]) -> l
         return min(same, key=lambda j: (sum(j[2]), -sum(j[4])))[0] if sum(first[2]) > min(sum(j[2]) for j in same) else first[0]
     if any(len(j[2]) != size for j in same):
         return first[0]
+    if vote:
+        return _elect(same, size)
     out: list = []
     for i in range(size):
         best = first
