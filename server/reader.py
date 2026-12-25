@@ -1,22 +1,24 @@
-"""Reads pages of sheet music with homr and joins them into one MusicXML file.
+"""Reads pages of sheet music with homr.
 
-Pages are recognised side by side in separate processes, each on its own few CPU cores;
-they are written afterwards, in order, because each page continues the time signature of the last.
+Pages are recognised side by side in separate processes, each on its own few CPU cores. What was
+found on them is kept, so that a booklet can be divided into its pieces without reading it again.
 """
 
 import copy
 import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
 from multiprocessing import get_context
 from pathlib import Path
 
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
-from join import common_layout, join, kind_of
+from join import compose, is_noise
 
 register_heif_opener()
 Image.MAX_IMAGE_PIXELS = 120_000_000
@@ -81,37 +83,93 @@ def _start_worker(slots) -> None:
             os.sched_setaffinity(0, own)
 
 
-def _read_page(path: str, wants_title: bool):
-    """The symbols of every part and the title, or None for a page without music."""
+@dataclass
+class Stave:
+    """One staff of a line of music, or the two staves of a keyboard."""
+
+    symbols: list
+    pair: bool
+    top: float
+    bottom: float
+    left: float
+
+
+@dataclass
+class Text:
+    text: str
+    left: float
+    top: float
+    right: float
+    bottom: float
+
+
+@dataclass
+class Page:
+    systems: list[list[Stave]]
+    texts: list[Text]
+    title: str
+
+
+def _read_texts(image) -> list[Text]:
+    """The printed words: who sings what is often only written, not drawn."""
+    import cv2
+    from homr import title_detection
+
+    if title_detection._reader is None:
+        title_detection.download_ocr_weights()
+    if image.ndim == 2:
+        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    found = title_detection._reader(image)
+    if found.boxes is None:
+        return []
+    return [
+        Text(text, *(float(x) for x in (box[:, 0].min(), box[:, 1].min(), box[:, 0].max(), box[:, 1].max())))
+        for box, text in zip(found.boxes, found.txts, strict=True)
+    ]
+
+
+def _read_page(path: str) -> Page | None:
+    """Every line of the page, staff by staff, or None for a page without music."""
     import onnxruntime as ort
-    from homr.main import (
-        Config,
-        NoStaffDetectedError,
-        ProcessingConfig,
-        detect_staffs_in_image,
-        download_ocr_weights,
-        parse_staffs,
-        repair_systems,
-    )
+    from homr import title_detection
+    from homr.main import Config, NoStaffDetectedError, ProcessingConfig, detect_staffs_in_image, repair_systems
+    from homr.staff_parsing import _clean_up_voice, parse_staff_image
+    from homr.staff_regions import StaffRegions
 
     ort.set_default_logger_severity(3)
-    settings = ProcessingConfig(False, False, False, False, -1, False, False, False, wants_title)
-    if wants_title:
-        download_ocr_weights()  # also starts the text reader
+    if title_detection._reader is None:
+        title_detection.download_ocr_weights()  # also starts the text reader; once is enough
+    settings = ProcessingConfig(False, False, False, False, -1, False, False, False, True)
     try:
         systems, image, debug, title, _, to_input = detect_staffs_in_image(path, settings)
         systems = repair_systems(debug, systems)
-        config = Config()
-        config.use_gpu_inference = False
-        staffs = parse_staffs(
-            debug, systems, image, selected_staff=-1, config=config, page_to_input_image=to_input
-        )
     except NoStaffDetectedError:
         return None
     try:
-        return staffs, title.result(60) if wants_title else ""
+        name = title.result(60)
     except Exception:  # noqa: BLE001 - a score without its title is still a score
-        return staffs, ""
+        name = ""
+    config = Config()
+    config.use_gpu_inference = False
+    # homr can join the lines itself, but only when they all show the same staves.
+    regions = StaffRegions(systems)
+    lines, number = [], 0
+    for system in systems:
+        line = []
+        for staff in system.staffs:
+            symbols = parse_staff_image(debug, number, staff, image, regions, config, to_input)
+            number += 1
+            if symbols:
+                line.append(
+                    Stave(_clean_up_voice(symbols), staff.is_grandstaff, staff.min_y, staff.max_y, staff.min_x)
+                )
+        if line:
+            lines.append(line)
+    try:
+        texts = _read_texts(image)
+    except Exception:  # noqa: BLE001 - only the labels are lost
+        texts = []
+    return Page(lines, texts, name) if lines else None
 
 
 class Reader:
@@ -127,37 +185,65 @@ class Reader:
     def close(self) -> None:
         self.pool.shutdown(cancel_futures=True)
 
-    def read(self, pages: list[Path], progress: Callable[[int], None]) -> tuple[str, list[int]]:
-        """The MusicXML text and the numbers of the pages where no music was found."""
-        from homr.music_xml_generator import XmlGeneratorArguments, generate_xml, last_time_signatures
-
-        futures = {self.pool.submit(_read_page, str(p), i == 0): i for i, p in enumerate(pages)}
+    def read(self, pages: list[Path], progress: Callable[[int], None]) -> list[Page | None]:
+        """What is on each page, None where no music was found."""
+        futures = {self.pool.submit(_read_page, str(p)): i for i, p in enumerate(pages)}
         results: list = [None] * len(pages)
         try:
             for done, future in enumerate(as_completed(futures), 1):
-                results[futures[future]] = future.result()
+                page = future.result()
+                results[futures[future]] = None if page is None or is_noise(page, _write) else page
                 progress(done)
         finally:
             for f in futures:
                 f.cancel()
-
-        empty = [i + 1 for i, r in enumerate(results) if r is None]
-        found = [r for r in results if r is not None]
-        if not found:
+        if not any(results):
             raise UnreadableFile(
                 "No staves were found. Take the photo from straight above, in good light, with the whole page in view."
             )
+        return results
 
-        def write(staffs, title, times=None) -> ET.Element:
-            return generate_xml(XmlGeneratorArguments(), copy.deepcopy(staffs), title, times)
 
-        # A page continues in the time signature the same part had on the page before.
-        layout, places = common_layout([[kind_of(p) for p in write(*r).findall("part")] for r in found])
-        times: list = [None] * len(layout)
-        written = []
-        for (staffs, title), own in zip(found, places, strict=True):
-            known = next((t for t in times if t), None)
-            written.append(write(staffs, title, [times[i] or known for i in own] if written else None))
-            for i, time in zip(own, last_time_signatures(written[-1]), strict=True):
-                times[i] = time or times[i]
-        return ET.tostring(join(written), encoding="unicode"), empty
+def _write(staves: list, times: list) -> ET.Element:
+    from homr.music_xml_generator import XmlGeneratorArguments, generate_xml
+
+    return generate_xml(XmlGeneratorArguments(), copy.deepcopy(staves), "", times or None)
+
+
+def title_of(page: Page) -> str:
+    """The title, if it is one: at least a word, and not a dynamic such as "f dolce"."""
+    title = page.title.strip(" \"'“”")
+    return title if re.search(r"[^\W\d_]{3}", title) and not re.match(r"(?:[mpf]{1,3}|cresc|dim)\b", title) else ""
+
+
+def tempo_of(page: Page, root: ET.Element) -> float | None:
+    """Quarters a minute, from a marking such as "Andante (♩ = 84)" above the first line."""
+    first = page.systems[0][0]
+    marks = [
+        int(m[1])
+        for t in sorted(page.texts, key=lambda t: t.left)
+        if t.bottom < first.bottom and (m := re.search(r"=\s*(?:ca?\.?\s*)?(\d{2,3})\b", t.text))
+    ]
+    if not marks or not 30 <= marks[0] <= 220:
+        return None
+    # The note before the number is a drawing that isn't read. It is nearly always the beat; in 6/8
+    # a high number counts the eighths.
+    beats, kind = int(root.findtext(".//time/beats") or 4), int(root.findtext(".//time/beat-type") or 4)
+    if kind == 8 and beats % 3 == 0:
+        return marks[0] / 2 if marks[0] > 84 else marks[0] * 1.5
+    return marks[0] * 4 / kind
+
+
+def to_musicxml(pages: list[Page]) -> str:
+    """One piece, from the pages it is on."""
+    from homr.music_xml_generator import last_time_signatures
+
+    root = compose(pages, _write, last_time_signatures)
+    work = ET.Element("work")
+    ET.SubElement(work, "work-title").text = title_of(pages[0])
+    root.insert(0, work)
+    if tempo := tempo_of(pages[0], root):
+        first = root.find("part/measure")
+        sound = ET.Element("sound", tempo=f"{tempo:g}")
+        first.insert(1 if first.find("attributes") is not None else 0, sound)  # type: ignore[union-attr]
+    return ET.tostring(root, encoding="unicode")

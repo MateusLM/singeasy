@@ -1,29 +1,54 @@
-/* A stage in cool light, white paper, a navy choir folder. The voices' highlighters are the only bright colours. */
+/* A lit score in a dark church: deep indigo around white paper. The voices' highlighters are the only
+   bright colours, and the brand's own pink is the soprano's. */
 :root {
-  --ink: #1b2440;
-  --soft: #55607d;
+  --night: #17153a;
+  --indigo: #25225c;
+  --lift: #353180;
+  --violet: #4a43b5;
+  --ink: #17153a;
+  --soft: #5b5980;
   --paper: #fff;
-  --stage: #e3e8f1;
-  --line: #c3ccdc;
-  --folder: #24365f;
+  --mist: #f3f2fb;
+  --line: #d9d7ec;
+  --on-night: #f7f6ff;
+  --on-night-soft: #b9b6e3;
+  --pink: #ff86ab;
   --focus: #e0457b;
   --serif: 'Alegreya', Georgia, serif;
+  --round: 0.9rem;
+  --quick: 140ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.3, 1);
   color-scheme: light;
 }
 * { box-sizing: border-box; }
-html { background: var(--stage); -webkit-text-size-adjust: 100%; }
-body { margin: 0; color: var(--ink); font: 400 1.0625rem/1.4 'Alegreya Sans', system-ui, sans-serif; }
+html { background: var(--mist); -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+body { margin: 0; color: var(--ink); font: 400 1.0625rem/1.45 'Alegreya Sans', system-ui, sans-serif; }
 button, input, select { font: inherit; color: inherit; }
 button, .button {
-  display: inline-flex; align-items: center; justify-content: center; min-height: 2.9rem; padding: 0.4rem 1.1rem; cursor: pointer;
-  background: var(--stage); border: 0; border-radius: 0.35rem; font-weight: 700; text-align: center; touch-action: manipulation;
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.55rem; min-height: 3rem; padding: 0.4rem 1.15rem; cursor: pointer;
+  background: var(--mist); border: 0; border-radius: var(--round); font-weight: 700; text-align: center; touch-action: manipulation;
+  transition: background-color var(--quick), color var(--quick), transform var(--quick) var(--ease), opacity var(--quick);
 }
+button:active:not(:disabled), .button:active { transform: scale(0.97); }
 button:disabled { opacity: 0.45; cursor: default; }
-.main { background: var(--folder); color: #fff; }
-button.plain { background: none; padding-inline: 0; }
-button.link { display: inline; min-height: 0; padding: 0; background: none; text-decoration: underline; text-underline-offset: 0.15em; }
+@media (hover: hover) { button:hover:not(:disabled), .button:hover { background: var(--line); } }
+.main, .main:hover:not(:disabled) { background: var(--violet); color: #fff; }
+@media (hover: hover) { .main:hover:not(:disabled) { background: var(--lift); } }
+button.plain, button.plain:hover { background: none; padding-inline: 0.4rem; }
+button.link, button.link:hover { display: inline; min-height: 0; padding: 0; background: none; text-decoration: underline; text-underline-offset: 0.15em; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .quiet { color: var(--soft); }
-.error { background: #fff; border-left: 0.35rem solid var(--focus); padding: 0.8rem 1rem; }
-progress { width: 100%; height: 0.5rem; accent-color: var(--folder); }
-input[type='range'] { width: 100%; height: 2rem; accent-color: var(--folder); }
+.error { background: #fff0f5; color: #8a0f3c; border-radius: var(--round); padding: 0.85rem 1.1rem; }
+progress { appearance: none; width: 100%; height: 0.6rem; border: 0; border-radius: 1rem; overflow: hidden; background: var(--line); }
+progress::-webkit-progress-bar { background: var(--line); }
+progress::-webkit-progress-value { background: var(--violet); transition: width 400ms var(--ease); }
+progress::-moz-progress-bar { background: var(--violet); }
+input[type='range'] { width: 100%; height: 2.75rem; margin: 0; accent-color: var(--violet); cursor: pointer; }
+input[type='text'], input[type='url'], input[type='number'], select {
+  min-height: 2.9rem; padding: 0.2rem 0.8rem; border: 1px solid var(--line); border-radius: 0.6rem; background: var(--paper); min-width: 0;
+}
+.check { display: flex; align-items: center; gap: 0.7rem; min-height: 2.9rem; cursor: pointer; }
+.check input { width: 1.4rem; height: 1.4rem; margin: 0; accent-color: var(--violet); flex: none; }
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation: none !important; transition: none !important; }
+}

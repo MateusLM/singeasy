@@ -33,6 +33,7 @@ export interface Note {
   fermata: boolean
   staccato: boolean
   velocity: number
+  passes: number[] | null // the times through a repeat it is sung, null for all
 }
 
 export interface Measure {
@@ -136,6 +137,19 @@ export function parseXml(xml: string): Document {
 }
 
 export const toXml = (doc: Document) => new XMLSerializer().serializeToString(doc)
+
+/** The first notes of the top voice. */
+export function openingTune(score: Score): number[] {
+  const top = new Map<string, { at: number; midi: number }>()
+  const first = score.notes.find((n) => n.midi !== null && !n.grace)
+  for (const n of score.notes) {
+    if (!first || n.midi === null || n.grace || n.tieStop || n.part !== first.part || n.staff !== first.staff) continue
+    const at = n.measure * 1000 + n.onset
+    const k = at.toFixed(3)
+    if (!top.has(k) || top.get(k)!.midi < n.midi) top.set(k, { at, midi: n.midi })
+  }
+  return [...top.values()].sort((a, b) => a.at - b.at).slice(0, 10).map((x) => x.midi)
+}
 
 export function readScore(doc: Document): Score {
   const names = new Map<string, string>()
@@ -241,6 +255,7 @@ export function readScore(doc: Document): Score {
                 onset: onset / divisions, dur: d / divisions, midi: midi === null ? null : midi + transpose, grace,
                 tieStart: ties.includes('start'), tieStop: ties.includes('stop'),
                 fermata: !!e.querySelector('fermata'), staccato: !!e.querySelector('staccato, staccatissimo'), velocity,
+                passes: e.getAttribute('time-only')?.split(/[ ,]+/).map(Number) ?? null,
               })
             if (!chord) at += d
             // Hidden rests only fill up a voice; the bar is as long as what is printed.
@@ -313,7 +328,7 @@ export function guessStaves(score: Score): Staff[] {
       siblings: score.staves.filter((o) => o.part === s.part).length,
     }
   })
-  const keyboard = /piano|organ|keyb|klav|órg|orgel|accomp|acomp|reduction/i
+  const keyboard = /piano|organ|keyb|klav|órg|orgel|accomp|acomp|reduction|pedal/i
   // A short score on two staves is one bracketed pair, just like a piano: tell them apart by the writing.
   const shortScore = stats.length === 2 && stats.every((s) => s.thick < 0.05 && s.pairs > 0.5)
   return stats.map((s) => {
@@ -346,11 +361,22 @@ export function tracksOf(score: Score, staves: Staff[]): Track[] {
   const real = (n: string) => n.length > 1 && !/^(voice|piano|part|musicxml|staff|instrument)/i.test(n)
   const own = voices.map(partName)
   const useOwn = own.every(real) && new Set(own).size === own.length
+  const depth = (t: Track) => {
+    const p = score.notes.filter((n) => n.midi !== null && t.id.startsWith(`${n.part}:${n.staff}`)).map((n) => n.midi!)
+    return p.reduce((a, b) => a + b, 0) / (p.length || 1)
+  }
+  // Two choirs, one above the other, or one choir with all its voices divided?
+  const twoChoirs = voices.length === 8 && depth(voices[2]) + 5 < depth(voices[4])
+  const women = voices.length === 2 && voices.every((t) => depth(t) > 60)
+  const names = twoChoirs ? [1, 2].flatMap((c) => NAMES[4].map((n) => `${n} ${c}`)) : women ? ['Soprano', 'Alto'] : NAMES[voices.length]
   voices.forEach((t, i) => {
-    t.name = useOwn ? own[i] : (NAMES[voices.length]?.[i] ?? (voices.length === 1 ? 'Voice' : `Voice ${i + 1}`))
+    t.name = useOwn ? own[i] : (names?.[i] ?? (voices.length === 1 ? 'Voice' : `Voice ${i + 1}`))
   })
   const instruments = tracks.filter((t) => t.kind === 'instrument')
-  instruments.forEach((t, i) => (t.name = instruments.length === 1 ? 'Piano' : `Instrument ${i + 1}`))
+  instruments.forEach((t, i) => {
+    const n = score.staves.find((s) => String(s.part) === t.id)?.partName || ''
+    t.name = n && !/^(voice|part|musicxml|staff|instrument)/i.test(n) ? n : instruments.length === 1 ? 'Piano' : `Instrument ${i + 1}`
+  })
   return tracks
 }
 
@@ -400,9 +426,11 @@ export function assignNotes(score: Score, staves: Staff[]): Map<string, string[]
 }
 
 /** The order the bars are played in, with repeats, voltas, D.C., D.S., fine and coda. */
-export function playingOrder(measures: Measure[], repeats = true): number[] {
-  if (!repeats) return measures.map((m) => m.index)
-  const order: number[] = []
+export const playingOrder = (measures: Measure[], repeats = true) => playingPasses(measures, repeats).map((x) => x.index)
+
+function playingPasses(measures: Measure[], repeats: boolean): { index: number; pass: number }[] {
+  if (!repeats) return measures.map((m) => ({ index: m.index, pass: 1 }))
+  const order: { index: number; pass: number }[] = []
   const done = new Map<number, number>() // backward repeat -> times played
   let start = 0
   let pass = 1
@@ -419,7 +447,7 @@ export function playingOrder(measures: Measure[], repeats = true): number[] {
       i++
       continue
     }
-    order.push(i)
+    order.push({ index: i, pass })
     if (jumped && m.marks.fine) break
     if (jumped && m.marks.toCoda) {
       const coda = measures.findIndex((x) => x.index > i && x.marks.coda)
@@ -476,12 +504,12 @@ export function perform(score: Score, staves: Staff[], repeats = true): Performa
   const notes: PlayedNote[] = []
   const open = new Map<string, PlayedNote>() // tied notes waiting for their continuation
   let at = 0
-  for (const index of playingOrder(score.measures, repeats)) {
+  for (const { index, pass } of playingPasses(score.measures, repeats)) {
     const m = score.measures[index]
     measures.push({ index, start: at, length: m.length })
     for (const n of (byMeasure.get(index) ?? []).sort((a, b) => a.onset - b.onset)) {
       const dur = Math.min(n.dur, m.length - n.onset)
-      if (dur <= EPS) continue
+      if (dur <= EPS || (n.passes && !n.passes.includes(pass))) continue
       for (const track of who.get(n.id) ?? []) {
         const k = `${track}|${n.midi}`
         const start = at + n.onset

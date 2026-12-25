@@ -26,6 +26,7 @@ export interface Piece {
   fermatas: boolean
   repeats: boolean
   scale: number
+  tune?: number[] // how it begins, for its picture in the list
 }
 
 const pieces = createStore('singeasy-pieces', 'pieces')
@@ -70,12 +71,6 @@ export async function readMusicXml(file: File): Promise<string> {
   return strFromU8(files[name])
 }
 
-export interface ScanResult {
-  xml: string
-  pages: Blob[]
-  empty: number[]
-}
-
 // The reader is a separate program. It serves this page too when it runs at home; a page on GitHub needs its address,
 // written as https://reader.example/?key=secret
 const PLACE = 'singeasy-reader'
@@ -88,10 +83,12 @@ export function setReaderAddress(address: string) {
 
 const NO_READER = 'This page has no reader yet. Write its address under “Where pages are read”.'
 
+export class Gone extends Error {}
+
 async function call(path: string, init: RequestInit = {}): Promise<Response> {
   const home = readerAddress() ? new URL(readerAddress()) : null
   const key = home?.searchParams.get('key')
-  if (key) init = { ...init, headers: { 'X-Key': key } }
+  if (key) init = { ...init, headers: { ...init.headers, 'X-Key': key } }
   let r: Response
   try {
     r = await fetch(home ? home.origin + path : path, init)
@@ -106,6 +103,7 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
     throw new Error('The reader can’t be reached. Check that this device is connected and the server is running.')
   }
   if (!r.ok) {
+    if (r.status === 404 && init.method !== 'POST') throw new Gone('The reader no longer has these pages. Send them again.')
     const detail = await r.json().then((j) => j.detail, () => null)
     if (detail === null && !home && init.method === 'POST')
       throw new Error(NO_READER)
@@ -114,28 +112,51 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
   return r
 }
 
-/** Sends photos and PDFs to the server and waits for the music. */
-export async function scan(files: File[], progress: (done: number, pages: number) => void, signal: AbortSignal): Promise<ScanResult> {
+export interface MusicPage {
+  page: number
+  starts: boolean // whether a new piece probably begins here
+  title: string
+}
+export interface Scan {
+  id: string
+  pages: number
+  music: MusicPage[]
+}
+
+/** Sends photos and PDFs to the reader; the answer is the number to ask for them with. */
+export async function send(files: File[], signal: AbortSignal): Promise<string> {
   const form = new FormData()
   for (const f of files) form.append('files', f)
-  const { id } = await (await call('/api/scans', { method: 'POST', body: form, signal })).json()
+  return (await (await call('/api/scans', { method: 'POST', body: form, signal })).json()).id
+}
+
+/** Waits until all pages are read. */
+export async function wait(id: string, progress: (done: number, pages: number) => void, signal: AbortSignal): Promise<Scan> {
   for (let misses = 0; ; ) {
-    await new Promise((r) => setTimeout(r, 1000))
-    signal.throwIfAborted()
     let s
     try {
       s = await (await call(`/api/scans/${id}`)).json()
       misses = 0
     } catch (e) {
-      if (++misses > 10) throw e // the phone may just have been asleep
-      continue
+      if (e instanceof Gone || ++misses > 10) throw e // the phone may just have been asleep
     }
-    progress(s.done, s.pages)
-    if (s.state === 'failed') throw new Error(s.error)
-    if (s.state !== 'done') continue
-    const pages: Blob[] = []
-    for (let i = 0; i < s.pages; i++) pages.push(await (await call(`/api/scans/${id}/pages/${i}`)).blob())
-    void call(`/api/scans/${id}`, { method: 'DELETE' }).catch(() => {})
-    return { xml: s.xml, pages, empty: s.empty }
+    signal.throwIfAborted()
+    if (s) {
+      progress(s.done, s.pages)
+      if (s.state === 'failed') throw new Error(s.error)
+      if (s.state === 'done') return { id, pages: s.pages, music: s.music }
+    }
+    await new Promise((r) => setTimeout(r, 1000))
+    signal.throwIfAborted()
   }
 }
+
+export const divide = async (scan: Scan, starts: number[]): Promise<{ pages: number[]; xml: string }[]> =>
+  (
+    await call(`/api/scans/${scan.id}/pieces`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ starts }),
+    })
+  ).json()
+
+export const picture = async (id: string, page: number) => (await call(`/api/scans/${id}/pages/${page}`)).blob()
+export const forget = (id: string) => void call(`/api/scans/${id}`, { method: 'DELETE' }).catch(() => {})

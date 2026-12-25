@@ -77,6 +77,11 @@ describe('timing', () => {
     const s = open([n('C4', 4, 1, '<tie type="start"/>'), n('C4', 4, 1, '<tie type="stop"/>') + rep('backward')])
     expect(perform(s, guessStaves(s)).notes.map((x) => [x.start, x.dur])).toEqual([[0, 8], [8, 8]])
   })
+  it('sings each verse with the right voices', () => {
+    const verse = (k: string) => n('C4', 4).replace('<note>', `<note time-only="${k}">`) + rep('backward')
+    const s = open([verse('1')], [verse('2')])
+    expect(perform(s, guessStaves(s)).notes.map((x) => [x.track, x.start])).toEqual([['0:1', 0], ['1:1', 4]])
+  })
   it('one misread staff does not push the others out of time', () => {
     const s = open([whole, whole], [n('C4', 2) + n('C4', 4), whole])
     expect(s.measures.map((m) => [m.length, m.problems.length])).toEqual([[4, 1], [4, 0]])

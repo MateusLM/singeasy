@@ -16,8 +16,10 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, UploadFi
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
-from reader import MAX_PAGES, Reader, UnreadableFile, prepare
+from join import starts_piece
+from reader import MAX_PAGES, Page, Reader, UnreadableFile, prepare, title_of, to_musicxml
 
 SITE = Path(__file__).parent.parent / "web" / "dist"
 MAX_BYTES = 60 * 1024 * 1024
@@ -34,8 +36,7 @@ class Scan:
     state: str = "waiting"  # waiting, reading, done, failed
     pages: int = 0
     done: int = 0
-    xml: str = ""
-    empty: list[int] = field(default_factory=list)
+    found: list[Page | None] = field(default_factory=list)
     error: str = ""
     created: float = field(default_factory=time.time)
 
@@ -66,7 +67,7 @@ def check_key(x_key: str = Header("")) -> None:
 app = FastAPI(title="Singeasy", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 api = APIRouter(prefix="/api", dependencies=[Depends(check_key)])
 if SITES:
-    app.add_middleware(CORSMiddleware, allow_origins=SITES, allow_methods=["GET", "POST", "DELETE"], allow_headers=["X-Key"])
+    app.add_middleware(CORSMiddleware, allow_origins=SITES, allow_methods=["GET", "POST", "DELETE"], allow_headers=["X-Key", "Content-Type"])
 
 
 def rest() -> None:
@@ -97,7 +98,7 @@ def work(scan: Scan, files: list[Path]) -> None:
         def progress(done: int) -> None:
             scan.done = done
 
-        scan.xml, scan.empty = reader.read(pages, progress)
+        scan.found = reader.read(pages, progress)
         scan.state = "done"
     except UnreadableFile as e:
         scan.state, scan.error = "failed", str(e)
@@ -150,7 +151,32 @@ def create(files: list[UploadFile]) -> dict:
 @api.get("/scans/{key}")
 def status(key: str) -> dict:
     s = get(key)
-    return {"state": s.state, "pages": s.pages, "done": s.done, "xml": s.xml, "empty": s.empty, "error": s.error}
+    music = [(i, p) for i, p in enumerate(s.found) if p]
+    return {
+        "state": s.state, "pages": s.pages, "done": s.done, "error": s.error,
+        "music": [
+            {"page": i, "starts": k == 0 or starts_piece(p), "title": title_of(p)} for k, (i, p) in enumerate(music)
+        ],
+    }  # fmt: skip
+
+
+class Division(BaseModel):
+    starts: list[int]  # the pages on which a piece begins
+
+
+@api.post("/scans/{key}/pieces")
+def pieces(key: str, division: Division) -> list[dict]:
+    """The music, divided into pieces."""
+    s = get(key)
+    if s.state != "done":
+        raise HTTPException(409, "These pages are still being read.")
+    groups: list[list[int]] = []
+    for i, page in enumerate(s.found):
+        if page:
+            if not groups or i in division.starts:
+                groups.append([])
+            groups[-1].append(i)
+    return [{"pages": g, "xml": to_musicxml([s.found[i] for i in g])} for g in groups]
 
 
 @api.get("/scans/{key}/pages/{number}")

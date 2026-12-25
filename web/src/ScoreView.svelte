@@ -1,5 +1,8 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
+  import { fade, fly } from 'svelte/transition'
+  import { cubicOut } from 'svelte/easing'
+  import Icon from './Icon.svelte'
   import { deletePiece, loadPages, savePiece, type Balance, type Piece } from './lib/library'
   import { engrave, toMidi } from './lib/engrave'
   import { Player } from './lib/player'
@@ -105,6 +108,7 @@
   }
 
   const bar = $derived(performance.measures.findLast((m) => m.start <= position + 1e-3) ?? performance.measures[0])
+  const playedBar = $derived(Math.max(0, performance.measures.findLastIndex((m) => m.start <= position + 1e-3)))
   function goTo(q: number) {
     player.seek(q)
     position = q
@@ -252,8 +256,7 @@
       const { clientHeight, scrollTop } = scroller
       const [top, bottom] = [s.top + paper.offsetTop, s.bottom + paper.offsetTop]
       if (top < scrollTop + 10 || bottom > scrollTop + clientHeight - 10) {
-        const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
-        scroller.scrollTo({ top: top - Math.min(50, clientHeight * 0.1), behavior: calm ? 'auto' : 'smooth' })
+        scroller.scrollTo({ top: top - Math.min(50, clientHeight * 0.1), behavior: calm() ? 'auto' : 'smooth' })
       }
     }
     lastSystem = b.system
@@ -334,8 +337,9 @@
   const accidental = (n: Note) => Math.round(parseFloat(n.el.querySelector('pitch > alter')?.textContent || '0'))
 
   function keys(e: KeyboardEvent) {
-    if ((e.target as Element).closest('input, select, button')) return
-    if (e.key === ' ') toggle()
+    if ((e.target as Element).closest('input, select, button') && e.key !== 'Escape') return
+    if (e.key === 'Escape' && sheet) sheet = false
+    else if (e.key === ' ') toggle()
     else if (fixing && note && e.key === 'ArrowUp') change((el) => moveStep(el, 1))
     else if (fixing && note && e.key === 'ArrowDown') change((el) => moveStep(el, -1))
     else if (fixing && (e.ctrlKey || e.metaKey) && e.key === 'z') takeBack()
@@ -361,6 +365,7 @@
     piece.staves = staves.map((s) => (s.key === key ? { ...s, mode } : s))
     piece.names = {}
   }
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
   const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n))
   const bpm = $derived(Math.round(tempo / beat))
   const setBpm = (v: number) => (piece.tempo = clamp(v, 20, 260) * beat)
@@ -391,16 +396,16 @@
 
 <svelte:window onkeydown={keys} />
 
-<div class="room" style:--mine={mine ? colours.get(mine.id) : 'var(--folder)'}>
+<div class="room" style:--mine={mine ? colours.get(mine.id) : 'var(--violet)'}>
   <header>
     <button class="back" onclick={close} aria-label="Back to your pieces">
-      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M15 4 7 12l8 8" fill="none" stroke="currentColor" stroke-width="2.5" /></svg>
+      <Icon name="back" size={26} />
     </button>
     <h1>{piece.title}</h1>
     {#if pages.length}
-      <button onclick={() => (view = view === 'score' ? 'pages' : 'score')}>{view === 'score' ? 'Original' : 'Score'}</button>
+      <button onclick={() => (view = view === 'score' ? 'pages' : 'score')}><Icon name={view === 'score' ? 'page' : 'note'} />{view === 'score' ? 'Original' : 'Score'}</button>
     {/if}
-    <button aria-pressed={fixing} onclick={() => { fixing = !fixing; selected = null; view = 'score' }}>{fixing ? 'Done' : 'Fix'}</button>
+    <button aria-pressed={fixing} onclick={() => { fixing = !fixing; selected = null; view = 'score' }}><Icon name={fixing ? 'check' : 'pencil'} />{fixing ? 'Done' : 'Fix'}</button>
   </header>
 
   {#if error}<p class="error" role="alert">{error} <button class="link" onclick={() => (error = '')}>Close</button></p>{/if}
@@ -469,6 +474,11 @@
           {#each BALANCES as [id, label]}<button aria-pressed={piece.balance === id} onclick={() => (piece.balance = id)}>{label}</button>{/each}
         </div>
       {/if}
+      <div class="along">
+        <input type="range" aria-label="Place in the piece" min="0" max={Math.max(0, performance.measures.length - 1)} value={playedBar}
+          aria-valuetext="Bar {(bar?.index ?? 0) + 1}" oninput={(e) => goTo(performance.measures[Number(e.currentTarget.value)].start)} />
+        <span class="where"><span>Bar {(bar?.index ?? 0) + 1}</span> <span class="of">of {score.measures.length}</span></span>
+      </div>
       <div class="transport">
         <button class="play" onclick={toggle} disabled={starting} aria-label={playing ? 'Pause' : 'Play'}>
           <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true" fill="currentColor">
@@ -476,17 +486,17 @@
           </svg>
         </button>
         <button onclick={() => goTo(loop && player.loop ? player.loop.from : 0)} aria-label="Back to the start">
-          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="currentColor"><path d="M5 4h3v16H5zM20 4v16L9 12z" /></svg>
+          <Icon name="start" />
         </button>
-        <span class="where"><span>Bar {(bar?.index ?? 0) + 1}</span> <span class="quiet">of {score.measures.length}</span></span>
-        <button onclick={giveNotes}>Give notes</button>
-        <button aria-expanded={sheet} onclick={() => (sheet = !sheet)}>Practise</button>
+        <button class="tool" onclick={giveNotes}><Icon name="fork" />Give notes</button>
+        <button class="tool" aria-expanded={sheet} onclick={() => (sheet = !sheet)}><Icon name="sliders" />Practise</button>
       </div>
     {/if}
   </footer>
 
   {#if sheet && !fixing}
-    <aside aria-label="Practise">
+    <button class="shade" aria-label="Close" tabindex="-1" onclick={() => (sheet = false)} transition:fade={{ duration: calm() ? 0 : 160 }}></button>
+    <aside aria-label="Practise" in:fly={{ y: calm() ? 0 : 280, duration: calm() ? 0 : 260, easing: cubicOut }} out:fade={{ duration: calm() ? 0 : 120 }}>
       <div class="line">
         <h2>Practise</h2>
         <button onclick={() => (sheet = false)}>Close</button>
@@ -568,14 +578,14 @@
 </div>
 
 <style>
-  .room { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
-  header { background: var(--folder); color: #fff; display: flex; align-items: center; gap: 0.4rem; padding: calc(env(safe-area-inset-top) + 0.4rem) 0.6rem 0.4rem; }
+  .room { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--night); }
+  header { color: var(--on-night); display: flex; align-items: center; gap: 0.4rem; padding: calc(env(safe-area-inset-top) + 0.5rem) 0.6rem 0.5rem; }
   header h1 { flex: 1; min-width: 0; margin: 0; font: 500 1.3rem/1.15 var(--serif); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
-  header button { background: #ffffff24; padding-inline: 0.85rem; }
-  header button[aria-pressed='true'] { background: #fff; color: var(--folder); }
-  header .back { background: none; padding: 0; width: 2.75rem; flex: none; }
-  .error { margin: 0; }
-  .scroller { flex: 1; overflow-y: auto; overscroll-behavior: contain; position: relative; background: var(--paper); }
+  header button, header button:hover:not(:disabled) { background: var(--indigo); padding-inline: 0.8rem; gap: 0.4rem; }
+  header button[aria-pressed='true'], header button[aria-pressed='true']:hover { background: var(--paper); color: var(--night); }
+  header .back, header .back:hover:not(:disabled) { background: none; padding: 0; width: 2.75rem; flex: none; }
+  .error { margin: 0 0.6rem 0.5rem; }
+  .scroller { flex: 1; overflow-y: auto; overscroll-behavior: contain; position: relative; background: var(--paper); border-radius: 1.1rem; }
   .paper { position: relative; max-width: 75rem; margin: 0 auto; min-height: 100%; }
   .ink { position: relative; }
   .ink :global(svg) { display: block; }
@@ -583,46 +593,65 @@
   .under path { fill: none; stroke: var(--mine); stroke-opacity: 0.3; stroke-linecap: round; stroke-linejoin: round; }
   .doubt { fill: #ffc400; fill-opacity: 0.28; }
   .selected { fill: none; stroke: var(--focus); stroke-width: 3; rx: 4; }
-  .cursor { position: absolute; top: 0; left: -1px; width: 4px; background: var(--mine); opacity: 0.6; pointer-events: none; }
-  .notice { margin: 0; padding: 0.75rem 1rem; }
+  .cursor { position: absolute; top: 0; left: -2px; width: 4px; border-radius: 4px; background: var(--mine); opacity: 0.7; pointer-events: none; }
+  .notice { margin: 0; padding: 0.85rem 1.1rem; }
   .originals img { display: block; width: 100%; max-width: 60rem; margin: 0 auto 0.5rem; }
-  footer { background: var(--stage); padding: 0.6rem 0.75rem calc(env(safe-area-inset-bottom) + 0.6rem); display: grid; gap: 0.55rem; justify-items: center; }
-  footer > * { width: 100%; max-width: 46rem; }
-  .voices { display: flex; gap: 0.35rem; overflow-x: auto; }
-  .voices button { flex: 1 0 auto; padding-inline: 0.7rem; background: var(--paper); box-shadow: inset 0 -0.3rem 0 var(--voice); }
-  .voices button[aria-pressed='true'] { background: var(--voice); color: #fff; }
-  .balance { display: grid; grid-template-columns: repeat(4, auto); }
-  .balance button { min-height: 2.4rem; padding: 0.2rem 0.3rem; background: none; border-radius: 0; border-bottom: 3px solid transparent; font-weight: 400; }
-  .balance button[aria-pressed='true'] { border-color: var(--mine); font-weight: 700; }
-  .transport { display: flex; align-items: center; gap: 0.4rem; }
-  .transport button { background: var(--paper); padding-inline: 0.75rem; white-space: nowrap; }
-  .transport .play { background: var(--folder); color: #fff; width: 3.6rem; height: 3.6rem; padding: 0; border-radius: 50%; flex: none; }
-  .where span { white-space: nowrap; display: inline-block; }
-  .where { flex: 1; text-align: center; line-height: 1.15; font-variant-numeric: tabular-nums; }
+
+  footer { color: var(--on-night); padding: 0.75rem 0.75rem calc(env(safe-area-inset-bottom) + 0.75rem); display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; justify-items: center; }
+  footer > * { width: 100%; min-width: 0; max-width: 46rem; }
+  footer button, footer button:hover:not(:disabled) { background: var(--indigo); }
+  .voices { display: flex; gap: 0.4rem; overflow-x: auto; scrollbar-width: none; }
+  .voices button, .voices button:hover:not(:disabled) { flex: 1 0 auto; min-height: 2.9rem; padding-inline: 0.8rem; gap: 0.45rem; border-radius: 2rem; }
+  .voices button::before { content: ''; width: 0.7rem; height: 0.7rem; border-radius: 50%; background: var(--voice); box-shadow: 0 0 0 2px #ffffff40; }
+  .voices button[aria-pressed='true'], .voices button[aria-pressed='true']:hover { background: var(--voice); color: #fff; }
+  .voices button[aria-pressed='true']::before { background: #fff; }
+  .balance { display: grid; grid-template-columns: repeat(4, auto); background: var(--indigo); border-radius: 2rem; padding: 0.2rem; }
+  .balance button, .balance button:hover:not(:disabled) { min-height: 2.75rem; padding: 0.2rem 0.3rem; background: none; border-radius: 2rem; font-weight: 400; color: var(--on-night-soft); line-height: 1.1; }
+  .balance button[aria-pressed='true'], .balance button[aria-pressed='true']:hover { background: var(--on-night); color: var(--night); font-weight: 700; }
+  .along { display: flex; align-items: center; gap: 0.9rem; }
+  .along input { flex: 1; accent-color: var(--pink); height: 2.2rem; }
+  .where { font-variant-numeric: tabular-nums lining-nums; white-space: nowrap; min-width: 5.6rem; text-align: right; }
+  .of { color: var(--on-night-soft); }
+  .transport { display: grid; grid-template-columns: auto auto 1fr 1fr; align-items: center; gap: 0.45rem; }
+  .transport .play, .transport .play:hover:not(:disabled) { background: var(--pink); color: var(--night); width: 4rem; height: 4rem; padding: 0; border-radius: 50%; }
+  .tool { padding-inline: 0.6rem; white-space: nowrap; }
+
+  @media (max-width: 24rem) {
+    .balance button { font-size: 0.95rem; padding-inline: 0.1rem; }
+    .transport { grid-template-columns: auto auto auto auto; justify-content: space-between; gap: 0.3rem; }
+    .transport button:not(.play) { padding-inline: 0.6rem; }
+    .tool { gap: 0.35rem; font-size: 1rem; }
+  }
+
   .fix { display: grid; gap: 0.5rem; }
   .fix p { margin: 0; }
+  .fix .quiet { color: var(--on-night-soft); }
   .row { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
-  .row button, .row select { background: var(--paper); min-height: 2.9rem; padding-inline: 0.8rem; border: 0; border-radius: 0.35rem; }
-  .row button[aria-pressed='true'] { background: var(--folder); color: #fff; }
-  .row .sign { font-size: 1.35rem; min-width: 2.9rem; padding: 0; }
+  .row button { padding-inline: 0.85rem; }
+  .row select { background: var(--indigo); border-color: transparent; min-height: 3rem; }
+  .row select option { background: var(--paper); color: var(--ink); }
+  .row button[aria-pressed='true'], .row button[aria-pressed='true']:hover { background: var(--on-night); color: var(--night); }
+  .row .sign { font-size: 1.35rem; min-width: 3rem; padding: 0; }
   .name { min-width: 2.6rem; font-size: 1.3rem; }
-  aside { position: fixed; z-index: 2; inset: auto 0 0 0; max-height: 75dvh; overflow-y: auto; background: var(--paper); padding: 0.9rem 1.1rem calc(env(safe-area-inset-bottom) + 1.25rem); box-shadow: 0 0 0 100vmax #1b244055; }
-  aside h2, aside h3 { font: 500 1.4rem/1.2 var(--serif); margin: 0; }
-  aside h3 { font-size: 1.2rem; margin: 1.4rem 0 0.3rem; }
+
+  .shade, .shade:hover:not(:disabled), .shade:active { position: fixed; z-index: 1; inset: 0; background: #0d0b2a8c; border-radius: 0; transform: none; }
+  aside { position: fixed; z-index: 2; inset: auto 0 0 0; max-height: 78dvh; overflow-y: auto; overscroll-behavior: contain; background: var(--paper); border-radius: 1.4rem 1.4rem 0 0; padding: 1rem 1.2rem calc(env(safe-area-inset-bottom) + 1.25rem); }
+  aside h2, aside h3 { font: 500 1.6rem/1.2 var(--serif); margin: 0; }
+  aside h3 { font-size: 1.3rem; margin: 1.5rem 0 0.3rem; }
   aside p { margin: 0 0 0.4rem; }
-  .line { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.1rem; }
-  .line select, .line input[type='text'], .range input { min-height: 2.6rem; padding: 0.2rem 0.6rem; border: 1px solid var(--line); border-radius: 0.35rem; background: var(--paper); min-width: 0; }
-  .range input { width: 4.2rem; }
-  .check { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; }
-  .check input { width: 1.35rem; height: 1.35rem; accent-color: var(--folder); }
+  .line { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.3rem; }
+  .range input { width: 4.4rem; }
   output { color: var(--soft); margin-left: 0.4rem; }
-  .step { display: flex; gap: 0.6rem; align-items: center; margin: 0.3rem 0 0.4rem; }
-  .step button, .pair button { width: 2.9rem; padding: 0; font-size: 1.3rem; flex: none; }
-  .volume { display: grid; grid-template-columns: 6.5rem 1fr; align-items: center; min-height: 2.6rem; }
+  .step { display: flex; gap: 0.7rem; align-items: center; margin: 0.3rem 0 0.4rem; }
+  .step button, .pair button { width: 3rem; padding: 0; font-size: 1.3rem; flex: none; }
+  .pair { display: flex; gap: 0.5rem; }
+  .volume { display: grid; grid-template-columns: 6.5rem 1fr; align-items: center; }
   .files { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
   .danger { color: #a3123f; }
   @media (min-width: 56rem) {
+    .scroller { margin-inline: 0.75rem; }
     .room:has(aside) { padding-right: 25rem; }
-    aside { inset: 0 0 0 auto; width: 25rem; max-height: none; box-shadow: -1px 0 0 var(--line); }
+    .shade { display: none; }
+    aside { inset: 0.75rem 0.75rem 0.75rem auto; width: 23.75rem; max-height: none; border-radius: 1.1rem; }
   }
 </style>
