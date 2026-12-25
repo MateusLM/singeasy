@@ -3,6 +3,11 @@
 Singing is easy once you can hear your part. Photograph a choir score, or open a PDF, and Singeasy plays it:
 your own voice louder, on its own, or left out so that you can sing it.
 
+- **Listen:** tap a note to hear it, anywhere else to hear the chord, and go on chord by chord.
+- **Repeat:** mark bars on the score itself, starting slowly and getting faster each time.
+- **View:** only your own line, with the names of the notes (C D E or Dó Ré Mi).
+- **Sing:** the microphone shows whether you are in tune, and which bars to repeat. Nothing is recorded or sent.
+
 ## Run it
 
     ./start.sh               # this computer and phones on the same Wi-Fi
@@ -20,6 +25,7 @@ It needs [uv](https://docs.astral.sh/uv/) and Node 22. The first start downloads
 | `server/history.py` | What was scanned, as plain files in `~/.local/share/singeasy/history` (or `SINGEASY_HISTORY`), for all devices. |
 | `web/src/lib/score.ts` | The music: which voice sings what, repeats, ties, fermatas, bars that don't add up, corrections. |
 | `web/src/lib/player.ts` | Plays it in the browser with recordings of a choir and instruments. |
+| `web/src/lib/pitch.ts` | Hears which note is being sung. |
 | `web/src/ScoreView.svelte` | The score, the highlighter, the cursor and the controls. [Verovio](https://www.verovio.org) draws the notes. |
 
 Pieces are kept in the browser of the device that opened them, with the corrections made there. The reader keeps

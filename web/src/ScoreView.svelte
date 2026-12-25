@@ -6,9 +6,10 @@
   import { deletePiece, loadPages, savePiece, type Balance, type Piece } from './lib/library'
   import { engrave, toMidi } from './lib/engrave'
   import { Player } from './lib/player'
+  import { Microphone, distance } from './lib/pitch'
   import {
-    Clock, assignNotes, beatLength, describe, guessStaves, lengthOf, moveStep, parseXml, perform, pitchOf, readScore, setAlter,
-    setLength, soundOf, toXml, toggleRest, tracksOf, type Note, type SoundName, type StaffMode,
+    Clock, assignNotes, beatLength, describe, guessStaves, lengthOf, moveStep, nameOf, onlyParts, parseXml, perform, pitchOf, readScore, setAlter,
+    setLength, soundOf, toXml, toggleRest, tracksOf, type Naming, type Note, type SoundName, type StaffMode,
   } from './lib/score'
 
   let { saved, close }: { saved: Piece; close: () => void } = $props()
@@ -56,6 +57,10 @@
   let view = $state<'score' | 'pages'>('score')
   let pages = $state.raw<string[]>([])
   let loop = $state<{ from: number; to: number } | null>(null) // bar indexes, both included
+  // What the strip above the controls is about.
+  let strip = $state<'' | 'listen' | 'repeat' | 'sing'>('')
+  let looks = $state(false) // the sheet about how the score is shown
+  let speed = $state(1)
 
   // ---- Saving --------------------------------------------------------------------------------
   let first = true
@@ -92,9 +97,13 @@
     }
   })
   $effect(() => {
+    player.climb = !!piece.climb
+    player.pass = 0
     if (!loop) return void (player.loop = null)
     const { from, to } = loop
-    const a = performance.measures.findIndex((m) => m.index === from)
+    // A bar that is played twice: repeat it where we are.
+    const here = untrack(() => performance.measures.findLastIndex((m) => m.index === from && m.start <= position + 1e-3))
+    const a = here >= 0 ? here : performance.measures.findIndex((m) => m.index === from)
     const b = performance.measures.findIndex((m, i) => i >= a && m.index === to)
     player.loop = a >= 0 && b >= 0 ? { from: performance.measures[a].start, to: performance.measures[b].start + performance.measures[b].length } : null
     untrack(() => player.playing && player.seek(player.position()))
@@ -103,18 +112,30 @@
   async function toggle() {
     error = ''
     if (playing) {
-      player.stop()
-      playing = false
+      halt()
       return
     }
+    if (strip === 'listen') strip = ''
+    player.pass = 0
     starting = true
     try {
       await player.play()
       playing = player.playing
+      if (strip === 'sing') fresh()
+      // A phone that falls asleep is no use on a music stand.
+      awake ??= (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null
     } catch (e) {
       error = (e as Error).message
     }
     starting = false
+  }
+
+  let awake: WakeLockSentinel | null = null
+  function halt() {
+    player.stop()
+    playing = false
+    void awake?.release()
+    awake = null
   }
 
   const bar = $derived(performance.measures.findLast((m) => m.start <= position + 1e-3) ?? performance.measures[0])
@@ -133,7 +154,7 @@
       const n = performance.notes.find((x) => x.track === t.id && x.start >= from - 1e-3)
       return n ? [{ midi: n.midi, track: t.id }] : []
     })
-    playing = false
+    halt()
     player.give(firsts).catch((e: Error) => (error = e.message))
   }
 
@@ -147,21 +168,31 @@
   let strokes = $state<{ d: string; width: number }[]>([])
   let marks = $state<{ x: number; y: number; w: number; h: number; index: number }[]>([])
 
-  interface Box { x: number; y: number; w: number; h: number; system: number }
+  interface Box { x: number; y: number; w: number; h: number; system: number; staff?: number }
   let systems: { top: number; bottom: number }[] = []
   let heads = new Map<string, Box>()
   let bars = new Map<number, Box>()
   let columns = new Map<number, { onset: number; x: number }[]>()
 
+  /** The parts that are drawn; null for all of them. */
+  const shown = $derived.by(() => {
+    const part = (id: string) => Number(id.split(':')[0])
+    const wanted = piece.show === 'mine' && mine ? [mine] : piece.show === 'choir' ? tracks.filter((t) => t.kind === 'voice') : tracks
+    const parts = new Set(wanted.map((t) => part(t.id)))
+    return parts.size && parts.size < new Set(tracks.map((t) => part(t.id))).size ? parts : null
+  })
+
   let job = 0
   $effect(() => {
-    const [w, scale, transpose, words] = [width, piece.scale, piece.transpose, !piece.hideWords]
+    const [w, transpose, words, parts] = [width, piece.transpose, !piece.hideWords, shown]
+    // One line has the whole screen for itself.
+    const scale = piece.scale * (parts?.size === 1 ? 1.4 : 1)
     version
     if (!w || view !== 'score') return
     const mineJob = ++job
     const t = setTimeout(async () => {
       try {
-        const svgs = await engrave(toXml(doc), w, scale, transpose, words)
+        const svgs = await engrave(toXml(parts ? onlyParts(doc, parts) : doc), w, scale, transpose, words)
         if (mineJob !== job) return
         ink.innerHTML = svgs.join('')
         await tick()
@@ -198,7 +229,12 @@
         bottom = Math.max(bottom, end)
       })
       systems.push({ top, bottom })
-      g.querySelectorAll('g.note, g.rest, g.mRest').forEach((n) => heads.set(n.id, box(n.querySelector('.notehead') ?? n, s)))
+      const tops = new Map<Element, number>()
+      g.querySelectorAll('g.note, g.rest, g.mRest').forEach((n) => {
+        const staff = n.closest('g.staff')
+        if (staff && !tops.has(staff)) tops.set(staff, Math.min(...[...staff.querySelectorAll(':scope > path')].map((p) => box(p, s).y)))
+        heads.set(n.id, { ...box(n.querySelector('.notehead') ?? n, s), staff: staff ? tops.get(staff) : undefined })
+      })
     })
     for (const n of score.notes) {
       const b = heads.get(n.id)
@@ -249,6 +285,188 @@
     })
   })
 
+  // ---- The names of the notes, over the line one sings ------------------------------------------
+  const naming = $derived<Naming>(piece.noteNames === 'solfege' ? 'solfege' : 'letters')
+  const labels = $derived(
+    after(drawn, () => {
+      if (!mine || !piece.noteNames || piece.noteNames === 'none') return []
+      const own = score.notes.filter((n) => n.midi !== null && !n.grace && !n.tieStop && who.get(n.id)?.includes(mine.id))
+      const taken = new Set<string>()
+      return own.flatMap((n) => {
+        const b = heads.get(n.id)
+        const at = `${n.measure}|${n.onset.toFixed(3)}`
+        if (!b || taken.has(at)) return []
+        taken.add(at)
+        return [{ x: b.x + b.w / 2, y: Math.min((b.staff ?? b.y) - 7, b.y - b.h * 0.7), text: nameOf(n.el, naming, piece.transpose), size: Math.max(12, Math.min(17, b.h * 1.55)) }]
+      })
+    }),
+  )
+
+  // ---- Listening to one place ----------------------------------------------------------------
+  let chosen = $state<string | null>(null) // one voice of the chord, null for all
+  const byId = $derived(new Map(score.notes.map((n) => [n.id, n])))
+  const moments = $derived([...new Set(performance.notes.map((n) => Math.round(n.start * 1000) / 1000))].sort((a, b) => a - b))
+  const chord = $derived(
+    tracks.flatMap((t) => {
+      const own = performance.notes.filter((n) => n.track === t.id && n.start <= position + 2e-3 && n.start + n.dur > position + 2e-3)
+      if (!own.length) return []
+      const names = [...new Set(own.sort((a, b) => a.midi - b.midi).map((n) => nameOf(byId.get(n.ids[0])!.el, naming, piece.transpose, naming === 'letters')))]
+      return [{ track: t, notes: own, name: names.join(' ') }]
+    }),
+  )
+  const rings = $derived(
+    after(drawn, () =>
+      strip !== 'listen' ? [] : chord.filter((c) => !chosen || c.track.id === chosen).flatMap((c) =>
+        c.notes.flatMap((n) => {
+          // Of tied notes, the one that is held here.
+          const b = heads.get(n.ids.findLast((id) => { const x = byId.get(id)!; return x.measure < (bar?.index ?? 0) || x.onset <= position - (bar?.start ?? 0) + 2e-3 }) ?? n.ids[0])
+          return b ? [{ x: b.x + b.w / 2, y: b.y + b.h / 2, r: b.h * 0.95, colour: colours.get(c.track.id) }] : []
+        }),
+      ),
+    ),
+  )
+  function hear(only: string | null = null) {
+    chosen = only
+    strip = 'listen'
+    const notes = chord.filter((c) => !only || c.track.id === only).flatMap((c) => c.notes.map((n) => ({ midi: n.midi, track: n.track })))
+    if (notes.length) player.hear(notes).catch((e: Error) => (error = e.message))
+  }
+  function stepTo(by: 1 | -1) {
+    const q = by > 0 ? moments.find((m) => m > position + 2e-3) : moments.findLast((m) => m < position - 2e-3)
+    if (q === undefined) return
+    goTo(q)
+    // Keeps to the voice one is following, while it has something to sing.
+    hear(chosen && performance.notes.some((n) => n.track === chosen && n.start <= q + 2e-3 && n.start + n.dur > q + 2e-3) ? chosen : null)
+  }
+
+  // ---- Repeating some bars -------------------------------------------------------------------
+  const bands = $derived(
+    after(drawn, () => {
+      if (!loop) return []
+      const out: { x: number; right: number; top: number; bottom: number; system: number }[] = []
+      for (let i = loop.from; i <= loop.to; i++) {
+        const b = bars.get(i)
+        if (!b) continue
+        const last = out[out.length - 1]
+        if (last?.system === b.system) last.right = b.x + b.w
+        else out.push({ x: b.x, right: b.x + b.w, top: systems[b.system].top - 14, bottom: systems[b.system].bottom + 14, system: b.system })
+      }
+      return out
+    }),
+  )
+  function repeat() {
+    if (strip === 'repeat') {
+      strip = ''
+      return
+    }
+    strip = 'repeat'
+    if (loop) return
+    // Begin with the rest of the line one is on, two to four bars: that is what one usually wants again.
+    const at = bar?.index ?? 0
+    const line = bars.get(at)?.system
+    let to = at
+    while (to + 1 < score.measures.length && to - at < 3 && (to === at || line === undefined || bars.get(to + 1)?.system === line)) to++
+    loop = { from: at, to }
+  }
+  function stretch(index: number, end?: 'from' | 'to') {
+    if (!loop) return
+    const { from, to } = loop
+    end ??= index < from || index - from < to - index ? 'from' : 'to'
+    if (end === 'from') loop = { from: Math.min(index, to), to }
+    else loop = { from, to: Math.max(index, from) }
+    if (!playing) goTo(performance.measures.find((m) => m.index === loop!.from)?.start ?? 0)
+  }
+  function dragging(end: 'from' | 'to') {
+    return {
+      onpointerdown: (e: PointerEvent) => (e.currentTarget as Element).setPointerCapture(e.pointerId),
+      onpointermove: (e: PointerEvent) => {
+        if (!(e.currentTarget as Element).hasPointerCapture(e.pointerId)) return
+        const view = scroller.getBoundingClientRect()
+        if (e.clientY > view.bottom - 50) scroller.scrollBy(0, 12)
+        if (e.clientY < view.top + 50) scroller.scrollBy(0, -12)
+        const index = barAt(e.clientX, e.clientY)
+        if (index !== null && loop && loop[end] !== index) stretch(index, end)
+      },
+      onkeydown: (e: KeyboardEvent) => {
+        const by = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0
+        if (!by || !loop) return
+        e.preventDefault()
+        e.stopPropagation()
+        stretch(clamp(loop[end] + by, 0, score.measures.length - 1), end)
+      },
+    }
+  }
+
+  // ---- Singing along -------------------------------------------------------------------------
+  const microphone = new Microphone()
+  let singing = $state(false)
+  let voice = $state<{ off: number | null; note: string }>({ off: null, note: '' })
+  let trail = $state.raw<{ x: number; y: number; good: boolean }[]>([])
+  let tally = $state.raw(new Map<number, { good: number; all: number }>())
+  const tuned = $derived([...tally.values()].reduce((a, t) => ({ good: a.good + t.good, all: a.all + t.all }), { good: 0, all: 0 }))
+  /** The bars that went worst, close together, to do again. */
+  const weak = $derived.by(() => {
+    const poor = [...tally].filter(([, t]) => t.all >= 6 && t.good / t.all < 0.6).sort((a, b) => a[1].good / a[1].all - b[1].good / b[1].all)
+    if (!poor.length) return null
+    let [from, to] = [poor[0][0], poor[0][0]]
+    const set = new Set(poor.map(([i]) => i))
+    while (set.has(from - 1) && to - from < 3) from--
+    while (set.has(to + 1) && to - from < 3) to++
+    return { from, to }
+  })
+  const fresh = () => {
+    trail = []
+    tally = new Map()
+  }
+  async function sing() {
+    if (strip === 'sing') {
+      stopSinging()
+      strip = ''
+      return
+    }
+    strip = 'sing'
+    if (!mine) return
+    try {
+      await microphone.start()
+      singing = true
+      fresh()
+    } catch (e) {
+      error = (e as Error).message
+      strip = ''
+    }
+  }
+  function stopSinging() {
+    microphone.stop()
+    singing = false
+    voice = { off: null, note: '' }
+    trail = []
+  }
+  $effect(() => {
+    if (strip !== 'sing') untrack(() => singing && stopSinging())
+  })
+  let lastHeard = 0
+  function listenToMe(now: number) {
+    if (!singing || !mine || now - lastHeard < 45) return
+    lastHeard = now
+    const heard = microphone.hear()
+    // What one hears of oneself is a moment old: compare it with the note of that moment.
+    const target = (q: number) => performance.notes.find((n) => n.track === mine!.id && n.start <= q && n.start + n.dur > q)
+    const note = playing ? target(position - 0.12) : target(position + 2e-3)
+    const name = note ? nameOf(byId.get(note.ids[0])!.el, naming, piece.transpose, naming === 'letters') : ''
+    if (!heard || !note) return void (voice = { off: null, note: name })
+    const off = distance(heard.midi, note.midi + piece.transpose)
+    voice = { off, note: name }
+    if (!playing || !cursor) return
+    const good = Math.abs(off) < 0.4
+    const m = performance.measures.findLast((x) => x.start <= position - 0.12 + 1e-3)
+    if (m) {
+      const t = tally.get(m.index) ?? { good: 0, all: 0 }
+      tally = new Map(tally).set(m.index, { good: t.good + (good ? 1 : 0), all: t.all + 1 })
+    }
+    const b = heads.get(note.ids.findLast((id) => heads.has(id)) ?? '')
+    if (b && b.system === lastSystem) trail = [...trail.slice(-1400), { x: cursor.x, y: b.y + b.h / 2 - clamp(off, -2.2, 2.2) * b.h * 0.55, good }]
+  }
+
   let lastSystem = -1
   function drawCursor(follow: boolean) {
     const m = performance.measures.findLast((x) => x.start <= position + 1e-3)
@@ -276,23 +494,38 @@
     untrack(() => drawCursor(false))
   })
 
+  function placeOf(clientX: number, clientY: number) {
+    const p = paper.getBoundingClientRect()
+    return [clientX - p.left, clientY - p.top]
+  }
+  function barAt(clientX: number, clientY: number): number | null {
+    const [x, y] = placeOf(clientX, clientY)
+    const s = systems.findIndex((q, i) => y < (systems[i + 1] ? (q.bottom + systems[i + 1].top) / 2 : Infinity))
+    const line = [...bars].filter(([, b]) => b.system === s)
+    if (!line.length) return null
+    return (line.find(([, b]) => x <= b.x + b.w) ?? line[line.length - 1])[0]
+  }
+
   function tap(e: MouseEvent) {
     const id = (e.target as Element).closest('g.note, g.rest, g.mRest')?.id
+    const [x, y] = placeOf(e.clientX, e.clientY)
     if (fixing) {
-      const p = paper.getBoundingClientRect()
-      select(id && heads.has(id) ? id : near(e.clientX - p.left, e.clientY - p.top))
+      select(id && heads.has(id) ? id : near(x, y))
       return
     }
-    const p = paper.getBoundingClientRect()
-    const [x, y] = [e.clientX - p.left, e.clientY - p.top]
-    const s = systems.findIndex((q, i) => y < (systems[i + 1] ? (q.bottom + systems[i + 1].top) / 2 : Infinity))
-    const hit = [...bars].find(([, b]) => b.system === s && x >= b.x && x <= b.x + b.w)
-    if (!hit) return
-    const list = columns.get(hit[0]) ?? []
-    const c = list.findLast((k) => k.x <= x + 8)
-    const again = performance.measures.filter((m) => m.index === hit[0])
+    const index = barAt(e.clientX, e.clientY)
+    if (index === null) return
+    if (strip === 'repeat') return stretch(index)
+    // A finger on a notehead means that note; anywhere else it means everything that sounds there.
+    const touched = byId.get(near(x, y, 13) ?? '')
+    const again = performance.measures.filter((m) => m.index === (touched?.measure ?? index))
     const m = again.find((k) => k.start === bar?.start) ?? again[0]
-    if (m) goTo(m.start + (c?.onset ?? 0))
+    if (!m) return
+    const c = (columns.get(index) ?? []).findLast((k) => k.x <= x + 8)
+    goTo(m.start + (touched?.onset ?? c?.onset ?? 0))
+    if (playing || strip === 'sing') return
+    const own = touched && touched.midi !== null ? (who.get(touched.id) ?? []) : []
+    hear(own.length === 1 ? own[0] : null)
   }
 
   // ---- Corrections ---------------------------------------------------------------------------
@@ -303,9 +536,8 @@
   const length = $derived(note ? lengthOf(note.el) : null)
   const selection = $derived(after(drawn, () => (selected ? heads.get(selected) : null)))
 
-  function near(x: number, y: number): string | null {
+  function near(x: number, y: number, far = 28): string | null {
     let best: string | null = null
-    let far = 28
     for (const [id, b] of heads) {
       const d = Math.hypot(b.x + b.w / 2 - x, b.y + b.h / 2 - y)
       if (d < far) [best, far] = [id, d]
@@ -348,7 +580,10 @@
 
   function keys(e: KeyboardEvent) {
     if ((e.target as Element).closest('input, select, button') && e.key !== 'Escape') return
-    if (e.key === 'Escape' && sheet) sheet = false
+    if (e.key === 'Escape' && (sheet || looks || strip)) {
+      if (sheet || looks) sheet = looks = false
+      else strip = ''
+    } else if (!fixing && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !playing) stepTo(e.key === 'ArrowRight' ? 1 : -1)
     else if (e.key === ' ') toggle()
     else if (fixing && note && e.key === 'ArrowUp') change((el) => moveStep(el, 1))
     else if (fixing && note && e.key === 'ArrowDown') change((el) => moveStep(el, -1))
@@ -382,22 +617,35 @@
 
   onMount(() => {
     player.onstop = () => {
-      playing = false
+      halt()
       position = 0
       drawCursor(true)
     }
+    // The buttons of headphones and the lock screen.
+    const media = navigator.mediaSession
+    if (media) {
+      media.metadata = new MediaMetadata({ title: piece.title, artist: 'Singeasy' })
+      media.setActionHandler('play', () => void (playing || toggle()))
+      media.setActionHandler('pause', () => void (playing && toggle()))
+    }
     void loadPages(piece.id).then((b) => (pages = b.map((x) => URL.createObjectURL(x))))
     let frame = 0
-    const loopFrame = () => {
+    const loopFrame = (now: number) => {
       if (player.playing) {
         position = player.position()
+        speed = player.speed
         drawCursor(true)
       }
+      listenToMe(now)
       frame = requestAnimationFrame(loopFrame)
     }
     frame = requestAnimationFrame(loopFrame)
     return () => {
       cancelAnimationFrame(frame)
+      microphone.stop()
+      void awake?.release()
+      media?.setActionHandler('play', null)
+      media?.setActionHandler('pause', null)
       player.close()
       pages.forEach((u) => URL.revokeObjectURL(u))
     }
@@ -412,10 +660,11 @@
       <Icon name="back" size={26} />
     </button>
     <h1>{piece.title}</h1>
-    {#if pages.length}
-      <button onclick={() => (view = view === 'score' ? 'pages' : 'score')}><Icon name={view === 'score' ? 'page' : 'note'} />{view === 'score' ? 'Original' : 'Score'}</button>
+    {#if fixing || view === 'pages'}
+      <button aria-pressed="true" onclick={() => { fixing = false; selected = null; view = 'score' }}><Icon name="check" />Done</button>
+    {:else}
+      <button aria-expanded={looks} onclick={() => { looks = !looks; sheet = false }}><Icon name="eye" />View</button>
     {/if}
-    <button aria-pressed={fixing} onclick={() => { fixing = !fixing; selected = null; view = 'score' }}><Icon name={fixing ? 'check' : 'pencil'} />{fixing ? 'Done' : 'Fix'}</button>
   </header>
 
   {#if error}<p class="error" role="alert">{error} <button class="link" onclick={() => (error = '')}>Close</button></p>{/if}
@@ -431,11 +680,21 @@
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="paper" bind:this={paper} bind:clientWidth={width} onclick={tap}>
         <svg class="under" aria-hidden="true">
+          {#each bands as b}<rect class="band" x={b.x} y={b.top} width={b.right - b.x} height={b.bottom - b.top} rx="8" />{/each}
           {#each strokes as s}<path d={s.d} stroke-width={s.width} />{/each}
           {#if fixing}{#each marks as m}<rect class="doubt" x={m.x} y={m.y - 8} width={m.w} height={m.h + 16} />{/each}{/if}
           {#if selection}<rect class="selected" x={selection.x - 6} y={selection.y - 6} width={selection.w + 12} height={selection.h + 12} />{/if}
         </svg>
         <div class="ink" bind:this={ink}></div>
+        <svg class="over" aria-hidden="true">
+          {#each labels as l}<text x={l.x} y={l.y} font-size={l.size}>{l.text}</text>{/each}
+          {#each trail as t}<circle class={{ dot: true, good: t.good }} cx={t.x} cy={t.y} r="2.6" />{/each}
+          {#each rings as c}<circle class="ring" cx={c.x} cy={c.y} r={c.r} stroke={c.colour} />{/each}
+        </svg>
+        {#if strip === 'repeat' && loop && bands.length}
+          <button class="end" aria-label="First bar repeated, {loop.from + 1}" style:left="{bands[0].x}px" style:top="{bands[0].top}px" style:height="{bands[0].bottom - bands[0].top}px" onclick={(e) => e.stopPropagation()} {...dragging('from')}><span></span></button>
+          <button class="end" aria-label="Last bar repeated, {loop.to + 1}" style:left="{bands.at(-1)!.right}px" style:top="{bands.at(-1)!.top}px" style:height="{bands.at(-1)!.bottom - bands.at(-1)!.top}px" onclick={(e) => e.stopPropagation()} {...dragging('to')}><span></span></button>
+        {/if}
         {#if cursor && !fixing}<div class="cursor" style:transform="translate({cursor.x}px, {cursor.top}px)" style:height="{cursor.height}px"></div>{/if}
       </div>
     {/if}
@@ -474,6 +733,41 @@
         </div>
       </div>
     {:else}
+      {#if strip === 'listen'}
+        <div class="strip" role="group" aria-label="What sounds here">
+          <button class="step" aria-label="The chord before" onclick={() => stepTo(-1)}><Icon name="back" /></button>
+          <button class="chord" aria-pressed={!chosen} onclick={() => hear()}>Chord</button>
+          <div class="heard">
+            {#each chord as c (c.track.id)}
+              <button style:--voice={colours.get(c.track.id)} aria-pressed={chosen === c.track.id} aria-label="{c.track.name}, {c.name}" onclick={() => hear(c.track.id)}>
+                <small>{chord.length > 3 && c.track.kind === 'voice' ? c.track.name.replace(/^(\w)\w*/, '$1') : c.track.name}</small>{c.name}
+              </button>
+            {:else}<p>Nobody sings here.</p>{/each}
+          </div>
+          <button class="step" aria-label="The next chord" onclick={() => stepTo(1)}><Icon name="next" /></button>
+        </div>
+      {:else if strip === 'repeat' && loop}
+        <div class="strip" role="group" aria-label="Repeat">
+          <span class="what">{loop.from === loop.to ? `Bar ${loop.from + 1}` : `Bars ${loop.from + 1} to ${loop.to + 1}`}<small>{playing && piece.climb ? `${Math.round(speed * 100)}% of the tempo` : 'Drag the ends, or tap a bar'}</small></span>
+          <button class="toggle" aria-pressed={!!piece.climb} onclick={() => (piece.climb = !piece.climb)}>{#if piece.climb}<Icon name="check" size={18} />{/if}Start slow</button>
+          <button class="off" onclick={() => { loop = null; strip = '' }}>Stop</button>
+        </div>
+      {:else if strip === 'sing'}
+        <div class="strip" role="group" aria-label="Sing along">
+          {#if !mine}
+            <p>Choose your voice below, then press Sing.</p>
+          {:else if !playing && tuned.all > 20}
+            <span class="what">{Math.round((100 * tuned.good) / tuned.all)}% in tune<small>{weak ? 'Some bars need another go' : 'Well sung'}</small></span>
+            {#if weak}<button class="toggle" aria-pressed="true" onclick={() => { const w = weak!; stopSinging(); loop = { ...w }; strip = 'repeat'; goTo(performance.measures.find((m) => m.index === w.from)?.start ?? 0) }}>Repeat {weak.from === weak.to ? `bar ${weak.from + 1}` : `bars ${weak.from + 1} to ${weak.to + 1}`}</button>{/if}
+          {:else}
+            <span class="what">{voice.note || 'Rest'}<small>{!playing ? 'Press play' : voice.note ? 'Sing' : 'Breathe'}</small></span>
+            <span class="meter" role="img" aria-label={voice.off === null ? 'Not singing' : voice.off > 0.4 ? 'Too high' : voice.off < -0.4 ? 'Too low' : 'In tune'}>
+              {#if voice.off !== null}<i class={{ good: Math.abs(voice.off) < 0.4 }} style:left="{50 + clamp(voice.off, -2, 2) * 23}%"></i>{:else}<small>{tuned.all ? '' : 'Use headphones, or it hears the app'}</small>{/if}
+            </span>
+            {#if tuned.all}<span class="what right">{Math.round((100 * tuned.good) / tuned.all)}%<small>in tune</small></span>{/if}
+          {/if}
+        </div>
+      {/if}
       <div class="voices" role="group" aria-label="My voice">
         {#each tracks as t (t.id)}
           <button style:--voice={colours.get(t.id)} aria-pressed={mine?.id === t.id} onclick={() => (piece.mine = mine?.id === t.id ? null : t.id)}>{t.name}</button>
@@ -485,6 +779,7 @@
         </div>
       {/if}
       <div class="along">
+        <button class="start" onclick={() => goTo(loop && player.loop ? player.loop.from : 0)} aria-label="Back to the start"><Icon name="start" size={20} /></button>
         <input type="range" aria-label="Place in the piece" min="0" max={Math.max(0, performance.measures.length - 1)} value={playedBar}
           aria-valuetext="Bar {(bar?.index ?? 0) + 1}" oninput={(e) => goTo(performance.measures[Number(e.currentTarget.value)].start)} />
         <span class="where"><span>Bar {(bar?.index ?? 0) + 1}</span> <span class="of">of {score.measures.length}</span></span>
@@ -495,20 +790,55 @@
             {#if playing}<path d="M6 4h4v16H6zM14 4h4v16h-4z" />{:else}<path d="M7 3.5v17L21 12z" />{/if}
           </svg>
         </button>
-        <button onclick={() => goTo(loop && player.loop ? player.loop.from : 0)} aria-label="Back to the start">
-          <Icon name="start" />
-        </button>
-        <button class="tool" onclick={giveNotes}><Icon name="fork" />Give notes</button>
-        <button class="tool" aria-expanded={sheet} onclick={() => (sheet = !sheet)}><Icon name="sliders" />Practise</button>
+        <button class="tool" onclick={giveNotes}><Icon name="fork" />Notes</button>
+        <button class="tool" aria-pressed={!!loop} onclick={repeat}><Icon name="loop" />Repeat</button>
+        <button class="tool" aria-pressed={strip === 'sing'} onclick={sing}><Icon name="mic" />Sing</button>
+        <button class="tool" aria-expanded={sheet} onclick={() => { sheet = !sheet; looks = false }}><Icon name="sliders" />More</button>
       </div>
     {/if}
   </footer>
 
+  {#if looks && !fixing}
+    <button class="shade" aria-label="Close" tabindex="-1" onclick={() => (looks = false)} transition:fade={{ duration: calm() ? 0 : 160 }}></button>
+    <aside aria-label="View" in:fly={{ y: calm() ? 0 : 280, duration: calm() ? 0 : 260, easing: cubicOut }} out:fade={{ duration: calm() ? 0 : 120 }}>
+      <div class="line">
+        <h2>View</h2>
+        <button onclick={() => (looks = false)}>Close</button>
+      </div>
+      <span class="caption" id="show">Show</span>
+      <div class="choice" role="group" aria-labelledby="show">
+        {#each [['all', 'Everything'], ['choir', 'The choir'], ['mine', 'Only my line']] as const as [id, label]}
+          {#if id !== 'choir' || tracks.some((t) => t.kind === 'instrument')}
+            <button aria-pressed={(piece.show ?? 'all') === id} disabled={id === 'mine' && !mine} onclick={() => (piece.show = id)}>{label}</button>
+          {/if}
+        {/each}
+      </div>
+      <span class="caption" id="names">Names of the notes</span>
+      <div class="choice" role="group" aria-labelledby="names">
+        {#each [['none', 'None'], ['letters', 'C D E'], ['solfege', 'Dó Ré Mi']] as const as [id, label]}
+          <button aria-pressed={(piece.noteNames ?? 'none') === id} onclick={() => (piece.noteNames = id)}>{label}</button>
+        {/each}
+      </div>
+      {#if !mine}<p class="quiet">Choose your voice first: the names go over your line.</p>{/if}
+      <label class="check"><input type="checkbox" checked={!piece.hideWords} onchange={(e) => (piece.hideWords = !e.currentTarget.checked)} /> Show the words</label>
+      <div class="line">
+        <span>Size of the score</span>
+        <span class="pair">
+          <button aria-label="Smaller" onclick={() => (piece.scale = clamp(piece.scale - 5, 20, 80))}>−</button>
+          <button aria-label="Bigger" onclick={() => (piece.scale = clamp(piece.scale + 5, 20, 80))}>+</button>
+        </span>
+      </div>
+      <div class="files">
+        {#if pages.length}<button onclick={() => { view = 'pages'; looks = false }}><Icon name="page" />Original pages</button>{/if}
+        <button onclick={() => { halt(); strip = ''; fixing = true; selected = null; piece.show = 'all'; looks = false }}><Icon name="pencil" />Fix wrong notes</button>
+      </div>
+    </aside>
+  {/if}
   {#if sheet && !fixing}
     <button class="shade" aria-label="Close" tabindex="-1" onclick={() => (sheet = false)} transition:fade={{ duration: calm() ? 0 : 160 }}></button>
-    <aside aria-label="Practise" in:fly={{ y: calm() ? 0 : 280, duration: calm() ? 0 : 260, easing: cubicOut }} out:fade={{ duration: calm() ? 0 : 120 }}>
+    <aside aria-label="More" in:fly={{ y: calm() ? 0 : 280, duration: calm() ? 0 : 260, easing: cubicOut }} out:fade={{ duration: calm() ? 0 : 120 }}>
       <div class="line">
-        <h2>Practise</h2>
+        <h2>More</h2>
         <button onclick={() => (sheet = false)}>Close</button>
       </div>
 
@@ -519,18 +849,6 @@
         <button aria-label="Faster" onclick={() => setBpm(bpm + 2)}>+</button>
       </div>
 
-      <div class="line">
-        <label class="check"><input type="checkbox" checked={!!loop} onchange={() => (loop = loop ? null : { from: bar?.index ?? 0, to: clamp((bar?.index ?? 0) + 3, 0, score.measures.length - 1) })} /> Repeat bars</label>
-        {#if loop}
-          <span class="range">
-            <input type="number" aria-label="From bar" min="1" max={score.measures.length} value={loop.from + 1}
-              onchange={(e) => { const v = clamp(Number(e.currentTarget.value) - 1 || 0, 0, score.measures.length - 1); loop = { from: v, to: Math.max(v, loop!.to) } }} />
-            to
-            <input type="number" aria-label="To bar" min="1" max={score.measures.length} value={loop.to + 1}
-              onchange={(e) => { const v = clamp(Number(e.currentTarget.value) - 1 || 0, 0, score.measures.length - 1); loop = { from: Math.min(loop!.from, v), to: v } }} />
-          </span>
-        {/if}
-      </div>
       <label class="check"><input type="checkbox" bind:checked={piece.metronome} /> Metronome</label>
       <label class="check"><input type="checkbox" bind:checked={piece.countIn} /> Count one bar before starting</label>
       <label class="check"><input type="checkbox" bind:checked={piece.fermatas} /> Hold the fermatas</label>
@@ -556,14 +874,6 @@
         </div>
       {/each}
       <label class="check"><input type="checkbox" checked={!piece.dry} onchange={(e) => (piece.dry = !e.currentTarget.checked)} /> Sing in a church</label>
-      <label class="check"><input type="checkbox" checked={!piece.hideWords} onchange={(e) => (piece.hideWords = !e.currentTarget.checked)} /> Show the words</label>
-      <div class="line">
-        <span>Size of the score</span>
-        <span class="pair">
-          <button aria-label="Smaller" onclick={() => (piece.scale = clamp(piece.scale - 5, 20, 80))}>−</button>
-          <button aria-label="Bigger" onclick={() => (piece.scale = clamp(piece.scale + 5, 20, 80))}>+</button>
-        </span>
-      </div>
 
       <h3>Volume</h3>
       {#each tracks as t (t.id)}
@@ -614,6 +924,16 @@
   .doubt { fill: #ffc400; fill-opacity: 0.28; }
   .selected { fill: none; stroke: var(--focus); stroke-width: 3; rx: 4; }
   .cursor { position: absolute; top: 0; left: -2px; width: 4px; border-radius: 4px; background: var(--mine); opacity: 0.7; pointer-events: none; }
+  .over { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .over text { fill: color-mix(in srgb, var(--mine) 78%, #000); font-weight: 700; text-anchor: middle; paint-order: stroke; stroke: var(--paper); stroke-width: 3px; }
+  .ring { fill: none; stroke-width: 3; }
+  .dot { fill: var(--focus); }
+  .dot.good { fill: #0a8a70; }
+  .band { fill: var(--pink); fill-opacity: 0.24; }
+  .end, .end:hover:not(:disabled), .end:active:not(:disabled) { position: absolute; z-index: 1; width: 44px; margin-left: -22px; min-height: 0; padding: 0; background: none; border-radius: 0; transform: none; touch-action: none; cursor: ew-resize; }
+  .end::before { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 4px; margin-left: -2px; border-radius: 4px; background: var(--focus); }
+  .end span { position: relative; width: 30px; height: 30px; border-radius: 50%; background: var(--focus); border: 3px solid var(--paper); display: grid; place-items: center; }
+  .end span::before { content: ''; width: 8px; height: 10px; border: solid #fff; border-width: 0 2px; }
   .notice { margin: 0; padding: 0.85rem 1.1rem; }
   .originals img { display: block; width: 100%; max-width: 60rem; margin: 0 auto 0.5rem; }
 
@@ -628,19 +948,39 @@
   .balance { display: grid; grid-template-columns: repeat(4, auto); background: var(--indigo); border-radius: 2rem; padding: 0.2rem; }
   .balance button, .balance button:hover:not(:disabled) { min-height: 2.75rem; padding: 0.2rem 0.3rem; background: none; border-radius: 2rem; font-weight: 400; color: var(--on-night-soft); line-height: 1.1; }
   .balance button[aria-pressed='true'], .balance button[aria-pressed='true']:hover { background: var(--on-night); color: var(--night); font-weight: 700; }
-  .along { display: flex; align-items: center; gap: 0.9rem; }
+  .strip { display: flex; align-items: center; gap: 0.35rem; min-height: 3.9rem; background: var(--paper); color: var(--ink); border-radius: var(--round); padding: 0.4rem; }
+  .strip p { margin: 0 0.7rem; }
+  .strip button, .strip button:hover:not(:disabled) { background: var(--mist); min-height: 3.1rem; padding-inline: 0.7rem; }
+  .strip .step { flex: none; width: 2.75rem; padding: 0; }
+  .strip .chord[aria-pressed='true'], .strip .chord[aria-pressed='true']:hover { background: var(--violet); color: #fff; }
+  .heard { flex: 1; min-width: 0; display: flex; gap: 0.3rem; overflow-x: auto; scrollbar-width: none; }
+  .heard button, .heard button:hover:not(:disabled) { flex: 1 0 auto; min-width: 2.75rem; display: grid; gap: 0; justify-items: center; align-content: center; padding: 0.2rem 0.4rem; font-size: 1.1rem; line-height: 1.1; background: none; border-radius: 0.6rem; box-shadow: inset 0 -0.25rem 0 var(--voice); font-variant-numeric: lining-nums; }
+  .heard button[aria-pressed='true'], .heard button[aria-pressed='true']:hover { background: var(--voice); color: #fff; }
+  .strip small { font-size: 0.9rem; font-weight: 400; color: var(--soft); }
+  .heard button[aria-pressed='true'] small { color: inherit; }
+  .what { flex: 1; min-width: 0; display: grid; padding-inline: 0.6rem; font: 500 1.3rem/1.15 var(--serif); font-variant-numeric: lining-nums; }
+  .what small { font-family: 'Alegreya Sans', sans-serif; line-height: 1.2; }
+  .what.right { text-align: right; flex: none; }
+  .strip .toggle[aria-pressed='true'], .strip .toggle[aria-pressed='true']:hover { background: #ffd9e5; }
+  .meter { flex: 1.6; position: relative; height: 2.8rem; border-radius: 0.7rem; background: linear-gradient(90deg, #ffd9e4, #d4f4ea 41%, #d4f4ea 59%, #ffd9e4); display: grid; place-items: center; text-align: center; }
+  .meter::before { content: ''; position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); opacity: 0.3; }
+  .meter small { position: relative; padding-inline: 0.5rem; line-height: 1.1; color: var(--ink); background: #ffffffb0; border-radius: 0.4rem; }
+  .meter i { position: absolute; top: 0.35rem; bottom: 0.35rem; width: 0.6rem; margin-left: -0.3rem; border-radius: 1rem; background: var(--focus); transition: left 70ms linear; }
+  .meter i.good { background: #0a8a70; }
+  .along { display: flex; align-items: center; gap: 0.6rem; }
+  .along .start, .along .start:hover:not(:disabled) { background: none; min-height: 2.75rem; width: 2.75rem; padding: 0; flex: none; }
   .along input { flex: 1; accent-color: var(--pink); height: 2.2rem; }
   .where { font-variant-numeric: tabular-nums lining-nums; white-space: nowrap; min-width: 5.6rem; text-align: right; }
   .of { color: var(--on-night-soft); }
-  .transport { display: grid; grid-template-columns: auto auto 1fr 1fr; align-items: center; gap: 0.45rem; }
+  .transport { display: grid; grid-template-columns: auto repeat(4, minmax(0, 1fr)); align-items: center; gap: 0.4rem; }
   .transport .play, .transport .play:hover:not(:disabled) { background: var(--pink); color: var(--night); width: 4rem; height: 4rem; padding: 0; border-radius: 50%; }
-  .tool { padding-inline: 0.6rem; white-space: nowrap; }
+  .transport .tool { display: grid; gap: 0.1rem; justify-items: center; min-height: 3.9rem; padding: 0.4rem 0.2rem; font-size: 1rem; line-height: 1.1; }
+  .transport .tool[aria-pressed='true'], .transport .tool[aria-pressed='true']:hover, .transport .tool[aria-expanded='true'] { background: var(--on-night); color: var(--night); }
 
   @media (max-width: 24rem) {
     .balance button { font-size: 0.95rem; padding-inline: 0.1rem; }
-    .transport { grid-template-columns: auto auto auto auto; justify-content: space-between; gap: 0.3rem; }
-    .transport button:not(.play) { padding-inline: 0.6rem; }
-    .tool { gap: 0.35rem; font-size: 1rem; }
+    .transport .play, .transport .play:hover:not(:disabled) { width: 3.6rem; height: 3.6rem; }
+    .strip .toggle { padding-inline: 0.5rem; }
   }
 
   .fix { display: grid; gap: 0.5rem; }
@@ -659,8 +999,11 @@
   aside h2, aside h3 { font: 500 1.6rem/1.2 var(--serif); margin: 0; }
   aside h3 { font-size: 1.3rem; margin: 1.5rem 0 0.3rem; }
   aside p { margin: 0 0 0.4rem; }
+  .caption { display: block; margin: 0.5rem 0 0.4rem; }
+  .choice { display: flex; gap: 0.3rem; background: var(--mist); border-radius: var(--round); padding: 0.25rem; margin-bottom: 0.7rem; }
+  .choice button, .choice button:hover:not(:disabled) { flex: 1; min-height: 2.75rem; padding-inline: 0.4rem; background: none; border-radius: 0.7rem; font-weight: 400; }
+  .choice button[aria-pressed='true'], .choice button[aria-pressed='true']:hover { background: var(--violet); color: #fff; font-weight: 700; }
   .line { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.3rem; }
-  .range input { width: 4.4rem; }
   output { color: var(--soft); margin-left: 0.4rem; }
   .step { display: flex; gap: 0.7rem; align-items: center; margin: 0.3rem 0 0.4rem; }
   .step button, .pair button { width: 3rem; padding: 0; font-size: 1.3rem; flex: none; }

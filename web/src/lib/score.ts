@@ -782,6 +782,46 @@ export function toggleRest(note: Element) {
   put(note, 'rest')
 }
 
+export type Naming = 'letters' | 'solfege'
+const SOLFEGE = ['Dó', 'Ré', 'Mi', 'Fá', 'Sol', 'Lá', 'Si']
+
+/** The name of a note as it sounds, spelled as it is written: B♭ stays B♭, and is not A♯. */
+export function nameOf(note: Element, naming: Naming, transpose = 0, octave = false): string {
+  const p = child(note, 'pitch')
+  if (!p) return ''
+  let i = STEPS.indexOf(text(p, 'step'))
+  let alter = num(p, 'alter')
+  let high = num(p, 'octave')
+  if (transpose) {
+    const midi = 12 * (high + 1) + SEMIS[i] + alter + transpose
+    const flat = alter < 0 || transpose < 0
+    i = SEMIS.findLastIndex((s) => s <= midi % 12)
+    alter = (midi % 12) - SEMIS[i]
+    high = Math.floor(midi / 12) - 1
+    if (alter && flat) [i, alter] = [i + 1, -1]
+  }
+  const sign = alter > 1 ? '𝄪' : alter > 0 ? '♯' : alter < -1 ? '𝄫' : alter < 0 ? '♭' : ''
+  return (naming === 'solfege' ? SOLFEGE : STEPS)[i] + sign + (octave ? high : '')
+}
+
+/** The music with only some of its parts, for a small screen. Every note keeps its id. */
+export function onlyParts(doc: Document, parts: Set<number>): Document {
+  const copy = doc.cloneNode(true) as Document
+  const names = [...copy.querySelectorAll('part-list > score-part')]
+  const all = [...copy.documentElement.children].filter((e) => e.tagName === 'part')
+  const kept = all.filter((_, i) => parts.has(i))
+  // The drawing takes the names of its bars from the first part, whichever that is.
+  const bars = [...all[0].children].filter((e) => e.tagName === 'measure').map((m) => m.id)
+  for (const part of all) {
+    if (kept.includes(part)) continue
+    names.find((n) => n.getAttribute('id') === part.getAttribute('id'))?.remove()
+    part.remove()
+  }
+  ;[...(kept[0]?.children ?? [])].filter((e) => e.tagName === 'measure').forEach((m, i) => bars[i] && (m.id = bars[i]))
+  copy.querySelectorAll('part-list > part-group').forEach((g) => g.remove())
+  return copy
+}
+
 export function describe(note: Element): string {
   const p = child(note, 'pitch')
   if (!p) return 'Rest'

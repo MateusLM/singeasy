@@ -1,7 +1,7 @@
 // Pieces are kept in the browser of this device. Page pictures are stored apart, so that the list opens fast.
 import { createStore, del, entries, get, set } from 'idb-keyval'
 import { strFromU8, unzipSync } from 'fflate'
-import type { SoundName, Staff } from './score'
+import type { Naming, SoundName, Staff } from './score'
 
 export type Balance = 'all' | 'louder' | 'only' | 'without'
 
@@ -23,6 +23,9 @@ export interface Piece {
   sound: 'choir' | 'piano'
   instruments?: Record<string, SoundName> // chosen instead of what the score says
   hideWords?: boolean
+  show?: 'all' | 'choir' | 'mine' // which staves are drawn
+  noteNames?: 'none' | Naming
+  climb?: boolean // repeated bars begin slowly
   dry?: boolean // without the echo of a church
   metronome: boolean
   countIn: boolean

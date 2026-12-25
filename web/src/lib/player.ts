@@ -23,8 +23,8 @@ const SOUNDS: Record<SoundName, Character> = {
   pedal: { gain: 0.6, attack: 0.05, release: 0.2, echo: 0.35 },
   strings: { gain: 0.55, attack: 0.08, release: 0.25, echo: 0.4 },
   flute: { gain: 0.6, attack: 0.05, release: 0.18, echo: 0.4 },
-  piano: { gain: 3, attack: 0.004, release: 0.25, echo: 0.18 },
-  harpsichord: { gain: 2.4, attack: 0.003, release: 0.15, echo: 0.25 },
+  piano: { gain: 6, attack: 0.004, release: 0.25, echo: 0.18 },
+  harpsichord: { gain: 4, attack: 0.003, release: 0.15, echo: 0.25 },
 }
 
 export class Player {
@@ -37,7 +37,7 @@ export class Player {
   private banks = new Map<SoundName, Promise<Bank>>()
   private live = new Set<{ source: AudioScheduledSourceNode; gain: GainNode; track: string }>()
   private timer = 0
-  private anchors: { time: number; q: number }[] = []
+  private anchors: { time: number; q: number; rate: number }[] = []
   private next = 0
   private nextBeat = 0
   private endsAt = Infinity
@@ -55,6 +55,12 @@ export class Player {
   metronome = false
   countIn = false
   loop: { from: number; to: number } | null = null
+  /** Repeating slowly at first, and a little faster each time. */
+  climb = false
+  pass = 0
+  get rate() {
+    return this.loop && this.climb ? Math.min(1, 0.64 + 0.06 * this.pass) : 1
+  }
   sound: (track: string) => SoundName = () => 'women'
   onstop = () => {}
   private echo = true
@@ -149,12 +155,18 @@ export class Player {
     if (this.playing) void this.play(false)
   }
 
+  /** How fast it goes now; the next round may already be prepared. */
+  get speed() {
+    const now = this.ctx?.currentTime ?? 0
+    return (this.anchors.findLast((a) => a.time <= now) ?? this.anchors[0])?.rate ?? 1
+  }
+
   position(): number {
     if (!this.playing || !this.ctx || !this.clock || !this.anchors.length) return this.at
     const now = this.ctx.currentTime - (this.ctx.outputLatency || 0)
     const a = this.anchors.findLast((x) => x.time <= now) ?? this.anchors[0]
     if (now <= a.time) return a.q
-    return Math.min(this.clock.quarters(this.clock.seconds(a.q) + now - a.time), this.performance.length)
+    return Math.min(this.clock.quarters(this.clock.seconds(a.q) + (now - a.time) * a.rate), this.performance.length)
   }
 
   async play(count = this.countIn) {
@@ -174,14 +186,15 @@ export class Player {
     this.silence()
     let q = from >= this.performance.length - 1e-3 ? 0 : from
     if (this.loop && (q < this.loop.from - 1e-3 || q >= this.loop.to - 1e-3)) q = this.loop.from
+    const rate = this.rate
     let time = this.ctx!.currentTime + 0.08
     if (count) time = this.count(q, time)
     this.playing = true
-    this.anchors = [{ time, q }]
+    this.anchors = [{ time, q, rate }]
     this.endsAt = Infinity
     this.seekLists(q)
     // Notes already sounding at this point.
-    for (const n of this.performance.notes) if (n.start < q - 1e-3 && n.start + n.dur > q + 1e-3) this.note(n, time, q)
+    for (const n of this.performance.notes) if (n.start < q - 1e-3 && n.start + n.dur > q + 1e-3) this.note(n, time, q, rate)
     this.tick()
     this.timer = window.setInterval(() => this.tick(), 25)
   }
@@ -191,7 +204,7 @@ export class Player {
     const info = this.scoreMeasures[m.index]
     const beat = beatLength(info)
     const upbeat = m.start === 0 && m.length < info.nominal ? info.nominal - m.length : 0
-    const seconds = (this.clock!.seconds(q + 1e-3) - this.clock!.seconds(q)) / 1e-3
+    const seconds = (this.clock!.seconds(q + 1e-3) - this.clock!.seconds(q)) / 1e-3 / this.rate
     const total = info.nominal + upbeat
     for (let b = 0; b < total - 1e-3; b += beat) this.click(time + b * seconds, Math.abs(b % info.nominal) < 1e-3)
     return time + total * seconds
@@ -217,12 +230,12 @@ export class Player {
     const until = now + (document.hidden ? 1.5 : AHEAD)
     for (;;) {
       const a = this.anchors[this.anchors.length - 1]
-      const when = (q: number) => a.time + this.clock!.seconds(q) - this.clock!.seconds(a.q)
+      const when = (q: number) => a.time + (this.clock!.seconds(q) - this.clock!.seconds(a.q)) / a.rate
       const stop = this.loop && this.loop.to > a.q ? this.loop.to : this.performance.length
       const { notes } = this.performance
       while (this.next < notes.length && notes[this.next].start < stop - 1e-3 && when(notes[this.next].start) < until) {
         const n = notes[this.next++]
-        this.note(n, when(n.start), n.start, stop)
+        this.note(n, when(n.start), n.start, a.rate, stop)
       }
       while (this.nextBeat < this.beats.length && this.beats[this.nextBeat].q < stop - 1e-3 && when(this.beats[this.nextBeat].q) < until) {
         const b = this.beats[this.nextBeat++]
@@ -234,15 +247,16 @@ export class Player {
         this.endsAt = end + 0.4
         return
       }
-      this.anchors = [...this.anchors.slice(-3), { time: end, q: this.loop.from }]
+      this.pass++
+      this.anchors = [...this.anchors.slice(-3), { time: end, q: this.loop.from, rate: this.rate }]
       this.seekLists(this.loop.from)
     }
   }
 
-  private note(n: PlayedNote, time: number, from: number, stop = this.performance.length) {
+  private note(n: PlayedNote, time: number, from: number, rate: number, stop = this.performance.length) {
     const end = Math.min(n.start + (n.staccato ? n.dur * 0.55 : n.dur), stop)
     if (end <= from) return
-    const seconds = this.clock!.seconds(end) - this.clock!.seconds(from)
+    const seconds = (this.clock!.seconds(end) - this.clock!.seconds(from)) / rate
     const sound = this.sound(n.track)
     if (!SOUNDS[sound].sung) return this.voice(sound, n.midi + this.transpose, time, seconds, n.velocity, n.track)
     // Does the voice come from another note, and go on to one, without taking breath?
@@ -400,6 +414,18 @@ export class Player {
       time += 0.95
     }
     if (notes.length > 1) for (const n of notes) this.voice('piano', n.midi + this.transpose, time, 2, 0.7, '')
+  }
+
+  /** Some notes together, each with its own voice, for as long as one needs to find them. */
+  async hear(notes: { midi: number; track: string }[], seconds = 1.7) {
+    if (this.playing) return
+    const run = ++this.run
+    const ctx = await this.wake()
+    await Promise.all(notes.map((n) => this.prepare(this.sound(n.track), [n.midi + this.transpose])))
+    if (run !== this.run) return
+    this.silence()
+    // Straight to the speakers: what is chosen should be heard, however quiet its voice is set.
+    for (const n of notes) this.voice(this.sound(n.track), n.midi + this.transpose, ctx.currentTime + 0.03, seconds, 0.75, '')
   }
 
   /** One short note, to hear a correction. */
