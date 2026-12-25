@@ -1,6 +1,9 @@
 """Everything that was scanned, kept as plain files: the pages, and each piece as MusicXML.
 
     <folder>/<id>/scan.json, page000.jpg ..., piece00.musicxml ...
+
+Corrected pieces are also kept by the look of their pages, beside that folder, so that they are found again
+when the same pages are scanned another time.
 """
 
 import hashlib
@@ -50,15 +53,32 @@ def version(xml: str) -> str:
     return hashlib.sha256(xml.encode()).hexdigest()[:16]
 
 
-def correct(key: str, number: int, xml: str) -> None:
+def look(pages: list[Path]) -> str:
+    """The same for the same pages: a PDF is always drawn in the same way."""
+    return hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in pages)).hexdigest()[:24]
+
+
+def remembered(pages: list[Path]) -> dict | None:
+    """The corrected piece on these pages, if somebody corrected it before: title, xml."""
+    path = HOME.parent / "corrected" / f"{look(pages)}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def correct(key: str, number: int, xml: str, title: str = "", remember: bool = True) -> None:
     """A better reading of a piece. Devices replace their copy if it is still one of the earlier versions."""
-    old = piece(key, number)["xml"]
+    before = piece(key, number)
+    old, title = before["xml"], title or before["title"]
+    if remember:
+        path = HOME.parent / "corrected" / f"{look([folder(key) / f'page{i:03}.jpg' for i in before['pages']])}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"title": title, "xml": xml}, ensure_ascii=False), encoding="utf-8")
     if old == xml:
         return
     scan = json.loads((folder(key) / "scan.json").read_text(encoding="utf-8"))
     entry = scan["pieces"][number]
     entry["earlier"] = [*entry.get("earlier", []), version(old)]
     entry["version"] = version(xml)
+    entry["title"] = title
     (folder(key) / f"piece{number:02}.musicxml").write_text(xml, encoding="utf-8")
     _write(folder(key), scan)
 

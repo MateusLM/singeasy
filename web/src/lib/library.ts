@@ -22,6 +22,7 @@ export interface Piece {
   transpose: number
   sound: 'choir' | 'piano'
   instruments?: Record<string, SoundName> // chosen instead of what the score says
+  hideWords?: boolean
   dry?: boolean // without the echo of a church
   metronome: boolean
   countIn: boolean

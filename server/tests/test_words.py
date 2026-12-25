@@ -51,8 +51,14 @@ def test_each_syllable_goes_to_its_note_and_slurs_hold():
 
 
 def test_a_psalm_puts_many_words_on_one_note():
-    p = part((60, ""), (400, ""), (500, ""))
+    p = part((60, "<type>whole</type>"), (400, ""), (500, ""))
     row = syllables(words("Cantai ao Senhor um cân- ti- co", 0, 60)[:5] + [Word("ti-", 385, 0, 415, 20), Word("co", 490, 0, 510, 20)])
     put(p, [row], 10)
     assert " ".join(sung(p)).split() == ["Cantai", "ao", "Senhor", "um", "cân", "ti", "co"]
     assert sung(p)[1:] == ["ti", "co"]
+
+
+def test_words_that_do_not_fit_are_left_out():
+    p = part((100, ""), (300, ""))
+    assert put(p, [syllables(words("Na- tum vi- de- te re- gem", 0, 60))], 10) == 0
+    assert sung(p) == ["", ""]

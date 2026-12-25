@@ -98,6 +98,11 @@ def rest_later() -> None:
     timer.start()
 
 
+def known_title(scan: Scan, page: int) -> str:
+    known = history.remembered([scan.folder / f"page{page:03}.jpg"])
+    return known["title"] if known else ""
+
+
 def keep(scan: Scan, starts: list[int], titles: list[str]) -> list[dict]:
     """Divides the pages into pieces and puts them in the history."""
     groups: list[list[int]] = []
@@ -112,7 +117,10 @@ def keep(scan: Scan, starts: list[int], titles: list[str]) -> list[dict]:
         title = titles[k].strip() if k < len(titles) else title_of(pages[0])
         if not title:
             title = (scan.name or "Untitled piece") if len(groups) == 1 else f"Page {group[0] + 1}"
-        pieces.append({"title": title, "pages": group, "xml": to_musicxml(pages)})
+        known = history.remembered([scan.folder / f"page{i:03}.jpg" for i in group])
+        if known and not (k < len(titles) and titles[k].strip()):
+            title = known["title"]
+        pieces.append({"title": title, "pages": group, "xml": known["xml"] if known else to_musicxml(pages)})
     history.save(scan.kept, scan.name, sorted(scan.folder.glob("page*.jpg")), pieces, scan.created)
     return pieces
 
@@ -188,7 +196,8 @@ def status(key: str) -> dict:
     return {
         "state": s.state, "pages": s.pages, "done": s.done, "error": s.error,
         "music": [
-            {"page": i, "starts": k == 0 or starts_piece(p), "title": title_of(p)} for k, (i, p) in enumerate(music)
+            {"page": i, "starts": k == 0 or starts_piece(p), "title": known_title(s, i) or title_of(p)}
+            for k, (i, p) in enumerate(music)
         ],
     }  # fmt: skip
 

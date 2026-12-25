@@ -285,6 +285,26 @@ def divide(part: ET.Element, upper: bool) -> ET.Element:
             return (_pitch(e) == max(map(_pitch, chord))) == upper
 
         picked = _pick(measure, mine)
+        # The words are written once for both voices.
+        words = {}
+        for e, start, _, _ in notes:
+            if (found := e.findall("lyric")) and start not in words:
+                words[start] = found
+        at = onset = Fraction(0)
+        done = set()
+        for e in picked:
+            duration = Fraction(e.findtext("duration") or 0)
+            if e.tag == "backup":
+                at -= duration
+            elif e.tag == "forward":
+                at += duration
+            elif e.tag == "note":
+                if e.find("chord") is None:
+                    onset = at
+                    at += duration
+                if e.find("lyric") is None and onset in words and onset not in done and e.find("pitch") is not None:
+                    e.extend(copy.deepcopy(words[onset]))
+                done.add(onset)
         for note in picked.findall("note"):
             for tag in ("stem", "beam"):
                 for x in note.findall(tag):
@@ -410,7 +430,7 @@ def _join_lone(systems: list, texts: list) -> list:
 SIGNS = ("clef", "keySignature", "timeSignature", "barline", "repeatStart")
 
 
-def _after_preview(symbols: list) -> int:
+def after_preview(symbols: list) -> int:
     """Editions of early music first show the original clef with a note, then the range of the voice as
     two notes one above the other, and only then the music. Where the music begins, or 0."""
     rhythms = [s.rhythm for s in symbols[:20]]
@@ -433,7 +453,7 @@ def _after_preview(symbols: list) -> int:
 
 def _drop_preview(system: list, following: list | None) -> list:
     """The first line without such previews; its signs are then taken from the line below it."""
-    begins = [_after_preview(s.symbols) for s in system]
+    begins = [after_preview(s.symbols) for s in system]
     if sum(b > 0 for b in begins) * 2 <= len(system):
         return system
     times = Counter(s.rhythm for v in system for s in v.symbols[:20] if re.match(r"timeSignature\d", s.rhythm))

@@ -29,6 +29,16 @@ def test_history(kept):
     assert client.get(f"/api/history/{kept}/pieces/0").status_code == 404
 
 
+def test_scanning_the_same_pages_again_finds_the_correction(kept, tmp_path):
+    history.correct(kept, 0, "<by-hand/>", "Santo, Santo")
+    page = tmp_path / "again.jpg"
+    page.write_bytes(b"picture")
+    assert history.remembered([page]) == {"title": "Santo, Santo", "xml": "<by-hand/>"}
+    assert history.load(kept)["pieces"][0]["title"] == "Santo, Santo"
+    page.write_bytes(b"another picture")
+    assert history.remembered([page]) is None
+
+
 def test_dividing_again_replaces_the_pieces(kept):
     history.save(kept, "Missa", [], [{"title": "Tudo", "pages": [0, 1], "xml": "<c/>"}], 5.0)
     assert [p["title"] for p in history.load(kept)["pieces"]] == ["Tudo"]

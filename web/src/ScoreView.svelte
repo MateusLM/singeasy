@@ -155,13 +155,13 @@
 
   let job = 0
   $effect(() => {
-    const [w, scale, transpose] = [width, piece.scale, piece.transpose]
+    const [w, scale, transpose, words] = [width, piece.scale, piece.transpose, !piece.hideWords]
     version
     if (!w || view !== 'score') return
     const mineJob = ++job
     const t = setTimeout(async () => {
       try {
-        const svgs = await engrave(toXml(doc), w, scale, transpose)
+        const svgs = await engrave(toXml(doc), w, scale, transpose, words)
         if (mineJob !== job) return
         ink.innerHTML = svgs.join('')
         await tick()
@@ -556,6 +556,7 @@
         </div>
       {/each}
       <label class="check"><input type="checkbox" checked={!piece.dry} onchange={(e) => (piece.dry = !e.currentTarget.checked)} /> Sing in a church</label>
+      <label class="check"><input type="checkbox" checked={!piece.hideWords} onchange={(e) => (piece.hideWords = !e.currentTarget.checked)} /> Show the words</label>
       <div class="line">
         <span>Size of the score</span>
         <span class="pair">

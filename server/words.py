@@ -215,7 +215,7 @@ def _moments(part: ET.Element) -> list[tuple[float, list[ET.Element], bool]]:
 def _match(row: list[Syllable], line: list, unit: float) -> list[tuple[int, int]]:
     """Which syllable goes to which moment, both in order, moving each as little as possible."""
     rows, cols = len(row), len(line)
-    lost, held = 6.0, 2.5
+    lost, held = 16.0, 2.5
     best = [[0.0] * (cols + 1) for _ in range(rows + 1)]
     for i in range(rows - 1, -1, -1):
         best[i][cols] = best[i + 1][cols] + lost
@@ -240,26 +240,37 @@ def _cost(s: Syllable, moment: tuple, unit: float, held: float) -> float:
 
 
 def put(part: ET.Element, rows: list[list[Syllable]], unit: float) -> int:
-    """Writes the verses under the notes of a part; says how many syllables found their note."""
+    """Writes the verses under the notes of a part; says how many syllables found their note. A verse that
+    doesn't clearly fit is left out: words in the wrong place are worse than none."""
     line = _moments(part)
     placed = 0
-    for number, row in enumerate(rows, 1):
+    number = 0
+    for row in rows:
         pairs = _match(row, line, unit)
+        texts: list[tuple[int, Syllable]] = []
+        lost = 0
         for k, (i, j) in enumerate(pairs):
-            # On the long note of a psalm many syllables are sung: nothing that is printed gets lost.
             group = row[0 if k == 0 else i : pairs[k + 1][0] if k + 1 < len(pairs) else len(row)]
+            # Only on the long reciting note of a psalm are many syllables sung.
+            if len(group) > 1 and not any((n.findtext("type") or "") in ("whole", "breve", "long") for n in line[j][1]):
+                lost += len(group) - 1
+                group = [row[i]]
             text = "".join(x.text + ("" if x.joins and n + 1 < len(group) else " ") for n, x in enumerate(group)).strip()
-            s = Syllable(text, group[0].left, group[-1].right, group[0].joined, group[-1].joins)
+            texts.append((j, Syllable(text, group[0].left, group[-1].right, group[0].joined, group[-1].joins)))
+        if not pairs or lost > 0.2 * len(row) or _strain(row, line, pairs, unit) > 3.2:
+            continue
+        number += 1
+        for j, s in texts:
             kind = {(0, 0): "single", (0, 1): "begin", (1, 1): "middle", (1, 0): "end"}[(int(s.joined), int(s.joins))]
-            voices = set()
-            for note in line[j][1]:
-                voice = note.findtext("voice") or "1"
-                if voice in voices:  # once for a chord
-                    continue
-                voices.add(voice)
-                lyric = ET.Element("lyric", number=str(number))
-                ET.SubElement(lyric, "syllabic").text = kind
-                ET.SubElement(lyric, "text").text = s.text
-                note.append(lyric)
+            # Once, for all who sing at this moment: printed under each voice, the words would cover each other.
+            note = min(line[j][1], key=lambda n: int(n.findtext("voice") or 1))
+            lyric = ET.SubElement(note, "lyric", number=str(number))
+            ET.SubElement(lyric, "syllabic").text = kind
+            ET.SubElement(lyric, "text").text = s.text
             placed += 1
     return placed
+
+
+def _strain(row: list[Syllable], line: list, pairs: list[tuple[int, int]], unit: float) -> float:
+    """How far the syllables had to be moved, in spaces of the staff."""
+    return sum(_cost(row[i], line[j], unit, 0) for i, j in pairs) / len(pairs)

@@ -19,7 +19,8 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 
-from join import compose, is_noise
+from join import after_preview, compose, is_noise
+from reread import VIEWS, choose, judge
 from words import Word, words_in_pdf
 
 register_heif_opener()
@@ -147,12 +148,40 @@ def _read_texts(image) -> tuple[list[Text], list[Word]]:
     return lines, words
 
 
+def _read_staff(debug, number: int, staff, image, regions, config, to_input, choir: bool) -> list:
+    """The symbols of a staff; looks again, in other ways, where the first reading is impossible."""
+    import numpy as np
+    from homr.number_recognition import read_numbers
+    from homr.staff_parsing import _clean_up_voice, _get_symbol_center, prepare_staff_image
+    from homr.staff_parsing_tromr import parse_staff_tromr
+
+    picture, placed, to_page = prepare_staff_image(debug, number, staff, image, regions=regions)
+
+    def read(view=None) -> list:
+        seen, back = view(picture) if view else (picture, None)
+        found = read_numbers(seen, parse_staff_tromr(staff=placed, staff_image=seen, config=config), placed)
+        for s in found:
+            center = _get_symbol_center(s)
+            if center is not None:
+                if back is not None:
+                    center = tuple(back @ np.array([*center, 1.0]))
+                s.image_coordinates = to_input(to_page(center))
+        return _clean_up_voice(found)
+
+    first = read()
+    try:
+        if not first or not choir or after_preview(first) or not sum(judge(first, _write)[0]):
+            return first
+        return choose([first, *(r for view in VIEWS if (r := read(view)))], _write)
+    except Exception:  # noqa: BLE001 - the first reading is still a reading
+        return first
+
+
 def _read_page(path: str) -> Page | None:
     """Every line of the page, staff by staff, or None for a page without music."""
     import onnxruntime as ort
     from homr import title_detection
     from homr.main import Config, NoStaffDetectedError, ProcessingConfig, detect_staffs_in_image, repair_systems
-    from homr.staff_parsing import _clean_up_voice, parse_staff_image
     from homr.staff_regions import StaffRegions
 
     ort.set_default_logger_severity(3)
@@ -176,13 +205,17 @@ def _read_page(path: str) -> Page | None:
     for system in systems:
         line = []
         for staff in system.staffs:
-            symbols = parse_staff_image(debug, number, staff, image, regions, config, to_input)
+            symbols = _read_staff(
+                debug, number, staff, image, regions, config, to_input,
+                # A pair alone may be a choir on two staves; a single staff on a page may be a drawing.
+                choir=(not staff.is_grandstaff or len(system.staffs) == 1) and sum(len(x.staffs) for x in systems) > 1,
+            )  # fmt: skip
             number += 1
             if symbols:
                 place = (*to_input((staff.min_x, staff.min_y)), *to_input((staff.max_x, staff.max_y)))
                 line.append(
                     Stave(
-                        _clean_up_voice(symbols), staff.is_grandstaff, staff.min_y, staff.max_y, staff.min_x,
+                        symbols, staff.is_grandstaff, staff.min_y, staff.max_y, staff.min_x,
                         tuple(float(x) for x in place),  # type: ignore[arg-type]
                     )
                 )  # fmt: skip
@@ -246,6 +279,13 @@ def title_of(page: Page) -> str:
     return title if re.search(r"[^\W\d_]{3}", title) and not re.match(r"(?:[mpf]{1,3}|cresc|dim)\b", title) else ""
 
 
+# What the Italian (and Portuguese, German, French) words mean when no number is printed: quarters a minute.
+SPEEDS = [
+    (r"presto|vivac|schnell", 144), (r"allegretto|alegreto", 104), (r"allegro|alegre\b|allegre", 116), (r"moderato|moderado", 96),
+    (r"andantino", 84), (r"andante", 76), (r"adagio|lento|largo|grave|langsam", 60),
+]  # fmt: skip
+
+
 def tempo_of(page: Page, root: ET.Element) -> float | None:
     """Quarters a minute, from a marking such as "Andante (♩ = 84)" above the first line."""
     first = page.systems[0][0]
@@ -255,7 +295,8 @@ def tempo_of(page: Page, root: ET.Element) -> float | None:
         if t.bottom < first.bottom and (m := re.search(r"=\s*(?:ca?\.?\s*)?(\d{2,3})\b", t.text))
     ]
     if not marks or not 30 <= marks[0] <= 220:
-        return None
+        first_words = " ".join(t.text.lower() for t in page.texts if t.bottom < first.top + (first.bottom - first.top) / 4)
+        return next((speed for word, speed in SPEEDS if re.search(rf"\b(?:{word})", first_words)), None)
     # The note before the number is a drawing that isn't read. It is nearly always the beat; in 6/8
     # a high number counts the eighths.
     beats, kind = int(root.findtext(".//time/beats") or 4), int(root.findtext(".//time/beat-type") or 4)

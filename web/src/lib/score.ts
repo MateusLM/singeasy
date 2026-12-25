@@ -521,7 +521,9 @@ export function soundOf(track: Track, performance: Performance): SoundName {
 }
 
 export function perform(score: Score, staves: Staff[], repeats = true): Performance {
-  const lyrics = new Set(score.notes.filter((n) => n.el.querySelector('lyric')).map((n) => n.id))
+  // Words are written once for all who share a staff.
+  const moment = (n: Note) => `${n.part}:${n.staff}|${n.measure}|${n.onset.toFixed(3)}`
+  const lyrics = new Set(score.notes.filter((n) => n.el.querySelector('lyric')).map(moment))
   const who = assignNotes(score, staves)
   const byMeasure = new Map<number, Note[]>()
   for (const n of score.notes) {
@@ -556,7 +558,7 @@ export function perform(score: Score, staves: Staff[], repeats = true): Performa
           twin.ids.push(n.id)
           continue
         }
-        const played: PlayedNote = { track, ids: [n.id], midi: n.midi!, start, dur, velocity: n.velocity, staccato: n.staccato, syllable: !lyrics.size || lyrics.has(n.id) }
+        const played: PlayedNote = { track, ids: [n.id], midi: n.midi!, start, dur, velocity: n.velocity, staccato: n.staccato, syllable: !lyrics.size || lyrics.has(moment(n)) }
         notes.push(played)
         if (n.tieStart) open.set(k, played)
         else open.delete(k)
