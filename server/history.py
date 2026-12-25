@@ -3,6 +3,7 @@
     <folder>/<id>/scan.json, page000.jpg ..., piece00.musicxml ...
 """
 
+import hashlib
 import json
 import os
 import re
@@ -39,9 +40,30 @@ def save(key: str, name: str, pages: list[Path], pieces: list[dict], created: fl
         "name": name,
         "created": created or time.time(),
         "pages": len(pages),
-        "pieces": [{"title": p["title"], "pages": p["pages"]} for p in pieces],
+        "pieces": [{"title": p["title"], "pages": p["pages"], "version": version(p["xml"])} for p in pieces],
     }
     # Written last and in one go: a scan without it isn't listed.
+    _write(target, scan)
+
+
+def version(xml: str) -> str:
+    return hashlib.sha256(xml.encode()).hexdigest()[:16]
+
+
+def correct(key: str, number: int, xml: str) -> None:
+    """A better reading of a piece. Devices replace their copy if it is still one of the earlier versions."""
+    old = piece(key, number)["xml"]
+    if old == xml:
+        return
+    scan = json.loads((folder(key) / "scan.json").read_text(encoding="utf-8"))
+    entry = scan["pieces"][number]
+    entry["earlier"] = [*entry.get("earlier", []), version(old)]
+    entry["version"] = version(xml)
+    (folder(key) / f"piece{number:02}.musicxml").write_text(xml, encoding="utf-8")
+    _write(folder(key), scan)
+
+
+def _write(target: Path, scan: dict) -> None:
     draft = target / "scan.json.new"
     draft.write_text(json.dumps(scan, ensure_ascii=False), encoding="utf-8")
     draft.replace(target / "scan.json")

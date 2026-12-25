@@ -164,7 +164,7 @@ export interface Past {
   name: string
   created: number // seconds
   pages: number
-  pieces: { title: string; pages: number[] }[]
+  pieces: { title: string; pages: number[]; version?: string; earlier?: string[] }[]
 }
 export const history = async (): Promise<Past[]> => {
   const r = await call('/api/history')
@@ -175,3 +175,24 @@ export const history = async (): Promise<Past[]> => {
 export const pastPiece = async (id: string, n: number): Promise<Found> => (await call(`/api/history/${id}/pieces/${n}`)).json()
 export const pastPicture = async (id: string, page: number) => (await call(`/api/history/${id}/pages/${page}`)).blob()
 export const deletePast = (id: string) => call(`/api/history/${id}`, { method: 'DELETE' })
+
+/** The same fingerprint the reader gives a version of a piece. */
+export async function version(xml: string): Promise<string> {
+  const sum = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(xml))
+  return [...new Uint8Array(sum)].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** Replaces copies that were read better since; a copy that was corrected on this device is left alone. */
+export async function refresh(pieces: Piece[], past: Past[]): Promise<number> {
+  let changed = 0
+  if (!globalThis.crypto?.subtle) return changed
+  for (const p of pieces) {
+    const [id, n] = p.source?.split('/') ?? []
+    const there = past.find((s) => s.id === id)?.pieces[Number(n)]
+    if (!there?.earlier?.includes(await version(p.xml))) continue
+    const found = await pastPiece(id, Number(n))
+    await savePiece({ ...p, xml: found.xml, staves: null, names: {}, mine: null, tune: undefined })
+    changed++
+  }
+  return changed
+}

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    Gone, deletePast, divide, forget, history, isMusicXml, listPieces, newPiece, pastPicture, pastPiece, picture, readMusicXml, savePages, savePiece, send, wait,
+    Gone, deletePast, divide, forget, history, isMusicXml, listPieces, newPiece, pastPicture, pastPiece, picture, readMusicXml, refresh, savePages, savePiece, send, wait,
     type MusicPage, type Past, type Piece, type Scan,
   } from './lib/library'
   import { openingTune, parseXml, readScore } from './lib/score'
@@ -19,22 +19,23 @@
   let now = $state(Date.now())
   let stop: AbortController | null = null
 
+  async function showPieces() {
+    const all = await listPieces()
+    // Pieces saved before the list had pictures, or replaced since.
+    for (const p of all.filter((x) => !x.tune)) {
+      try {
+        p.tune = openingTune(readScore(parseXml(p.xml)))
+      } catch {
+        p.tune = []
+      }
+      await savePiece(p)
+    }
+    pieces = all
+    loaded = true
+  }
+
   onMount(() => {
-    listPieces().then(
-      (p) => {
-        pieces = p
-        loaded = true
-        // Pieces saved before the list had pictures.
-        for (const old of p.filter((x) => !x.tune)) {
-          try {
-            old.tune = openingTune(readScore(parseXml(old.xml)))
-          } catch {
-            old.tune = []
-          }
-          void savePiece(old)
-        }
-        pieces = [...p]
-      },
+    showPieces().catch(
       () => { error = 'This browser is not letting Singeasy save pieces. Turn off private browsing and open the page again.'; loaded = true },
     )
     const timer = setInterval(() => (now = Date.now()), 1000)
@@ -190,6 +191,7 @@
     try {
       past = await history()
       why = ''
+      if (await refresh(pieces.length ? pieces : await listPieces(), past)) await showPieces()
     } catch (e) {
       past = null
       why = (e as Error).message

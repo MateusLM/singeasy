@@ -11,7 +11,7 @@ import re
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 
 SATB = ["Soprano", "Alto", "Tenor", "Bass"]
@@ -374,6 +374,90 @@ def _give(count: int, labels: list[Label], kinds: list[Kind], full: list[Kind], 
     return [[p] if p is not None else [free.pop(0)] if free else [len(full) - 1] for p in places]
 
 
+def _unit(stave) -> float:
+    return (stave.bottom - stave.top) / (12 if stave.pair else 4)
+
+
+def _join_lone(systems: list, texts: list) -> list:
+    """Puts the first line together when its voices were taken for lines of their own, as happens when
+    something is printed before it. Another line shows how many voices there are."""
+    fuller = [s for s in systems if len(s) > 1]
+    if not fuller:
+        return systems
+    size = Counter(map(len, fuller)).most_common(1)[0][0]
+    inside = sorted((b.top - a.bottom) / _unit(a) for s in fuller if len(s) == size for a, b in zip(s, s[1:]))
+    usual = inside[len(inside) // 2]
+    out, i = [], 0
+    while i < len(systems):
+        run = systems[i : i + size]
+        lone = len(run) == size and all(len(s) == 1 and not s[0].pair for s in run)
+        if lone and (i + size == len(systems) or len(systems[i + size]) > 1):
+            staves = [s[0] for s in run]
+            singers = [min(label_of(s, 0, texts).singers, default=-1) for s in staves]
+            named = singers[0] >= 0 and all(a < b for a, b in zip(singers, singers[1:]))
+            near = all((b.top - a.bottom) / _unit(a) < 1.2 * usual for a, b in zip(staves, staves[1:]))
+            if named or near:
+                out.append(staves)
+                i += size
+                continue
+        out.append(systems[i])
+        i += 1
+    return out
+
+
+SIGNS = ("clef", "keySignature", "timeSignature", "barline", "repeatStart")
+
+
+def _after_preview(symbols: list) -> int:
+    """Editions of early music first show the original clef with a note, then the range of the voice as
+    two notes one above the other, and only then the music. Where the music begins, or 0."""
+    rhythms = [s.rhythm for s in symbols[:20]]
+    bar = next((i for i, r in enumerate(rhythms) if r.startswith(("barline", "repeatStart"))), None)
+    if bar is None or not 1 <= sum(r.startswith("note") for r in rhythms[:bar]) <= 2:
+        return 0
+    i = bar
+    while i < len(rhythms) and rhythms[i].startswith(SIGNS):
+        i += 1
+    span = rhythms[i : i + 4]
+    if len(span) < 4 or not (span[0].startswith("note") and span[1] == "chord" and span[2].startswith("note")):
+        return 0
+    if not span[3].startswith(SIGNS):
+        return 0
+    i += 3
+    while i < len(rhythms) and rhythms[i].startswith(SIGNS):
+        i += 1
+    return i
+
+
+def _drop_preview(system: list, following: list | None) -> list:
+    """The first line without such previews; its signs are then taken from the line below it."""
+    begins = [_after_preview(s.symbols) for s in system]
+    if sum(b > 0 for b in begins) * 2 <= len(system):
+        return system
+    times = Counter(s.rhythm for v in system for s in v.symbols[:20] if re.match(r"timeSignature\d", s.rhythm))
+    out = []
+    for i, (stave, begin) in enumerate(zip(system, begins)):
+        below = following[i].symbols if following and len(following) == len(system) else []
+        signs = []
+        for kind in ("clef", "keySignature"):
+            own = [s for s in stave.symbols[:begin] if s.rhythm.startswith(kind)]
+            model = next((s for s in below[:4] if s.rhythm.startswith(kind)), own[-1] if own else None)
+            if model is not None:
+                signs.append(copy.deepcopy(model))
+        if times:
+            usual = times.most_common(1)[0][0]
+            signs.append(copy.deepcopy(next(s for v in system for s in v.symbols[:20] if s.rhythm == usual)))
+        out.append(replace(stave, symbols=signs + stave.symbols[begin:]) if begin else stave)
+    return out
+
+
+def lines_of(page) -> list:
+    systems = _whole_lines(_join_lone(page.systems, page.texts))
+    if starts_piece(page):
+        systems[0] = _drop_preview(systems[0], systems[1] if len(systems) > 1 else None)
+    return systems
+
+
 def is_noise(page, write: Callable[[list, list], ET.Element]) -> bool:
     """A drawing on a cover can look like a staff, but its bars have no common length."""
     if len(page.systems) != 1 or len(page.systems[0]) != 1:
@@ -412,7 +496,7 @@ def _whole_lines(systems: list) -> list:
 
 def compose(pages: list, write: Callable[[list, list], ET.Element], last_times: Callable[[ET.Element], list]) -> ET.Element:
     """The whole score. write turns the symbols of the staves of one line into MusicXML."""
-    systems = [(system, page.texts) for page in pages for system in _whole_lines(page.systems)]
+    systems = [(system, page.texts) for page in pages for system in lines_of(page)]
     # A line of only a pair of staves is a short score of the choir, unless other lines show both.
     accompanied = any(any(s.pair for s in system) and len(system) > 1 for system, _ in systems) or any(
         (found := read_label(t.text)) and found.keyboard for page in pages for t in page.texts

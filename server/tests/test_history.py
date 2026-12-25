@@ -21,7 +21,7 @@ def test_history(kept):
     client = TestClient(server.app)
     found = next(s for s in client.get("/api/history").json() if s["id"] == kept)
     assert found["name"] == "Missa" and [p["title"] for p in found["pieces"]] == ["Santo", "Glória"]
-    assert client.get(f"/api/history/{kept}/pieces/1").json() == {"title": "Glória", "pages": [1], "xml": "<b/>"}
+    assert client.get(f"/api/history/{kept}/pieces/1").json()["xml"] == "<b/>"
     assert client.get(f"/api/history/{kept}/pages/1").content == b"picture"
     for wrong in (f"{kept}/pieces/2", f"{kept}/pages/7", "20260101-000000-00000000/pieces/0", "..%2f..%2fetc/pieces/0"):
         assert client.get(f"/api/history/{wrong}").status_code == 404
@@ -33,6 +33,13 @@ def test_dividing_again_replaces_the_pieces(kept):
     history.save(kept, "Missa", [], [{"title": "Tudo", "pages": [0, 1], "xml": "<c/>"}], 5.0)
     assert [p["title"] for p in history.load(kept)["pieces"]] == ["Tudo"]
     assert len(list(history.folder(kept).glob("piece*"))) == 1 and len(list(history.folder(kept).glob("page*"))) == 2
+
+
+def test_a_correction_remembers_the_earlier_version(kept):
+    history.correct(kept, 1, "<better/>")
+    first, second = history.load(kept)["pieces"]
+    assert second["version"] == history.version("<better/>") and second["earlier"] == [history.version("<b/>")]
+    assert "earlier" not in first and history.piece(kept, 1)["xml"] == "<better/>"
 
 
 @pytest.mark.parametrize("key", ["..", "../x", "", "20260101-000000-0000000g"])

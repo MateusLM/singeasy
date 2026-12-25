@@ -90,6 +90,11 @@ describe('timing', () => {
     const s = open([n('C4', 1), whole], [n('C4', 1), whole])
     expect(s.measures.map((m) => [m.length, m.problems.length])).toEqual([[1, 0], [4, 0]])
   })
+  it('accepts a long last note when several voices have it', () => {
+    const long = n('C4', 4).replace('<duration>4', '<duration>8')
+    expect(open([whole, long], [whole, long]).measures.map((m) => [m.length, m.problems.length])).toEqual([[4, 0], [8, 0]])
+    expect(open([whole, long]).measures[1]).toMatchObject({ length: 4, problems: ['Too many beats'] })
+  })
   it('accepts a bar split in two, but not a bar that is just too short', () => {
     const [half, rest] = [n('C4', 2) + n('C4', 1), n('C4', 1)]
     const problems = (...ms: string[]) => open(ms, ms).measures.map((m) => m.problems.length)

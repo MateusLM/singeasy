@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from join import compose, divide, read_label, starts_piece
+from join import compose, divide, lines_of, read_label, starts_piece
 
 
 @dataclass
@@ -22,6 +22,13 @@ class Stave:
     top: float
     bottom: float
     left: float = 100
+
+
+class Finished(str):
+    """A part that is already written, for the tests about joining: it has no symbols to look at."""
+
+    def __getitem__(self, _):
+        return []
 
 
 @dataclass
@@ -46,7 +53,7 @@ def stave(top: float, clef: str, *bars: str, pair: bool = False) -> Stave:
         f'<clef number="1"><sign>{sign}</sign>{low}</clef></attributes>'
     )
     xml = "".join(f"<measure>{'' if i else signs}{b}</measure>" for i, b in enumerate(bars))
-    return Stave(xml, pair, top, top + (120 if pair else 40))
+    return Stave(Finished(xml), pair, top, top + (120 if pair else 40))
 
 
 def score(*pages: Page) -> dict[str, list[list[tuple[str, str | None]]]]:
@@ -146,3 +153,27 @@ def test_where_a_piece_begins():
     assert starts_piece(page(["clef_G2", "note_4"], title))
     assert not starts_piece(page(["clef_G2", "note_4"], title, number))
     assert not starts_piece(page(["clef_G2", "note_4"]))
+
+
+def test_early_music_shows_old_clefs_before_the_first_line():
+    @dataclass
+    class Symbol:
+        rhythm: str
+
+    def stave(top, text):
+        return Stave([Symbol(x) for x in text.split()], False, top, top + 40)
+
+    preview = "clef_C3 keySignature_-1 timeSignature2/2 note_1. barline note_4 chord note_4 clef_G2 rest_2 note_4 barline note_1"
+    lone = [[stave(100 * i, preview)] for i in range(4)]
+    line = [stave(600 + 100 * i, "clef_G2_8vb keySignature_-2 note_1 barline note_1") for i in range(4)]
+    names = [Text(x, 20, 100 * i + 10, 80, 100 * i + 30) for i, x in enumerate(("Cantus", "Altus", "Tenor", "Bassus"))]
+    first, second = lines_of(Page([*lone, line], names))
+    assert len(first) == len(second) == 4
+    # the music itself, with the signs of the line below
+    assert [x.rhythm for x in first[0].symbols] == [
+        "clef_G2_8vb", "keySignature_-2", "timeSignature2/2", "rest_2", "note_4", "barline", "note_1",
+    ]  # fmt: skip
+    # an upbeat followed by a chord is ordinary music
+    upbeat = "clef_G2 timeSignature4/4 note_4 barline note_4 chord note_4 note_4 note_2 barline"
+    plain = [stave(100 * i, upbeat) for i in range(4)]
+    assert lines_of(Page([plain, line]))[0] == plain

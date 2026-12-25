@@ -151,6 +151,9 @@ export function openingTune(score: Score): number[] {
   return [...top.values()].sort((a, b) => a.at - b.at).slice(0, 10).map((x) => x.midi)
 }
 
+const stavesWithNotes = (notes: Note[], measure: number) =>
+  new Set(notes.filter((n) => n.measure === measure && n.midi !== null).map((n) => `${n.part}:${n.staff}`)).size
+
 export function readScore(doc: Document): Score {
   const names = new Map<string, string>()
   for (const p of doc.querySelectorAll('part-list > score-part')) names.set(p.getAttribute('id') || '', text(p, 'part-name'))
@@ -280,6 +283,12 @@ export function readScore(doc: Document): Score {
     const agreed = lengths.length > 0 && lengths.every((x) => same(x, lengths[0]))
     const edge = i === 0 || i === measures.length - 1 || m.backward > 0 || m.forward || measures[i - 1]?.backward > 0
     m.length = m.nominal
+    // A last note longer than its bar: believable when several voices that sing have it.
+    const singing = stavesWithNotes(notes, i)
+    if (agreed && lengths[0] > m.nominal && singing > 1) {
+      m.length = lengths[0]
+      return
+    }
     if (agreed && !same(lengths[0], m.nominal)) {
       if (lengths[0] < m.nominal && (edge || lengths.length > 1)) m.length = lengths[0]
       if (!edge || lengths[0] > m.nominal) m.problems.push(lengths[0] > m.nominal ? 'Too many beats' : 'Too few beats')
