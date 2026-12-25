@@ -13,6 +13,7 @@ import re
 import shutil
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 HOME = Path(os.environ.get("SINGEASY_HISTORY") or Path.home() / ".local/share/singeasy/history")
@@ -96,13 +97,26 @@ def load(key: str) -> dict:
         raise KeyError(key) from None
 
 
+def _add_looks(scan: dict) -> None:
+    """What the pages of every piece look like: by that a device knows its copy, also after a new scan."""
+    if all("look" in p for p in scan["pieces"]):
+        return
+    target = folder(scan["id"])
+    for p in scan["pieces"]:
+        p["look"] = look([target / f"page{i:03}.jpg" for i in p["pages"]])
+    _write(target, {k: v for k, v in scan.items() if k != "id"})
+
+
 def listing() -> list[dict]:
     found = []
     for path in HOME.glob("*/scan.json"):
         try:
-            found.append(load(path.parent.name))
+            scan = load(path.parent.name)
         except (KeyError, ValueError):
             continue
+        with suppress(OSError):
+            _add_looks(scan)
+        found.append(scan)
     return sorted(found, key=lambda s: s["created"], reverse=True)
 
 

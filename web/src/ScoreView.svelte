@@ -3,7 +3,7 @@
   import { fade, fly } from 'svelte/transition'
   import { cubicOut } from 'svelte/easing'
   import Icon from './Icon.svelte'
-  import { deletePiece, loadPages, savePiece, type Balance, type Piece } from './lib/library'
+  import { again, deletePiece, loadPages, savePiece, untouched, type Balance, type Piece } from './lib/library'
   import { engrave, toMidi } from './lib/engrave'
   import { Player } from './lib/player'
   import { Microphone, distance } from './lib/pitch'
@@ -569,6 +569,27 @@
     doc = parseXml(xml)
     changed()
   }
+  // ---- The newest reading from the PC ------------------------------------------------------------
+  let update = $state<'' | 'sure' | 'busy' | 'new' | 'same'>('')
+  async function downloadAgain() {
+    if (!untouched(piece.xml) && update !== 'sure') return void (update = 'sure')
+    update = 'busy'
+    error = ''
+    try {
+      const newest = await again($state.snapshot(piece) as Piece)
+      if (newest.xml === piece.xml) return void (update = 'same')
+      halt()
+      undo = [...undo.slice(-49), toXml(doc)]
+      doc = parseXml(newest.xml!)
+      Object.assign(piece, newest)
+      version++
+      update = 'new'
+    } catch (e) {
+      error = (e as Error).message
+      update = ''
+    }
+  }
+  const UPDATE = { '': 'Download again', sure: 'Tap again to replace your corrections', busy: 'Downloading', new: 'Downloaded', same: 'This is the newest version' }
   let checking = -1
   function nextProblem() {
     checking = (checking + 1) % problems.length
@@ -899,6 +920,7 @@
       <h3>This piece</h3>
       <label class="line"><span>Title</span><input type="text" value={piece.title} onchange={(e) => (piece.title = e.currentTarget.value.trim() || piece.title)} /></label>
       <div class="files">
+        {#if piece.source || piece.pages}<button onclick={downloadAgain} disabled={update === 'busy'}>{UPDATE[update]}</button>{/if}
         <button onclick={() => save(new Blob([piece.xml], { type: 'application/vnd.recordare.musicxml+xml' }), '.musicxml')}>Save as MusicXML</button>
         <button onclick={async () => { try { save(await toMidi(toXml(doc)), '.mid') } catch { error = 'The MIDI file could not be made.' } }}>Save as MIDI</button>
         <button class="danger" onclick={remove}>{sure ? 'Tap again to delete for good' : 'Delete this piece'}</button>

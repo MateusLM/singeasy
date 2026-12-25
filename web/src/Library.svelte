@@ -186,12 +186,15 @@
 
   let why = $state('') // why there is no history to show
   let looking = $state(false)
+  let updated = $state(0) // copies replaced by a better reading
   async function loadPast() {
     looking = true
     try {
       past = await history()
       why = ''
-      if (await refresh(pieces.length ? pieces : await listPieces(), past)) await showPieces()
+      const newer = await refresh(pieces.length ? pieces : await listPieces(), past)
+      if (newer) await showPieces()
+      updated = newer || updated
     } catch (e) {
       past = null
       why = (e as Error).message
@@ -330,6 +333,7 @@
     <section aria-label="Your pieces">
       {#if pieces.length}
         <h2>Your pieces</h2>
+        {#if updated}<p class="quiet" role="status">{updated === 1 ? 'One piece was' : `${updated} pieces were`} updated from your PC.</p>{/if}
         <ul class="pieces">
           {#each pieces as p (p.id)}
             <li>

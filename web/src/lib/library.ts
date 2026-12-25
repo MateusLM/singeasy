@@ -170,7 +170,7 @@ export interface Past {
   name: string
   created: number // seconds
   pages: number
-  pieces: { title: string; pages: number[]; version?: string; earlier?: string[] }[]
+  pieces: { title: string; pages: number[]; version?: string; look?: string }[]
 }
 export const history = async (): Promise<Past[]> => {
   const r = await call('/api/history')
@@ -182,23 +182,51 @@ export const pastPiece = async (id: string, n: number): Promise<Found> => (await
 export const pastPicture = async (id: string, page: number) => (await call(`/api/history/${id}/pages/${page}`)).blob()
 export const deletePast = (id: string) => call(`/api/history/${id}`, { method: 'DELETE' })
 
+const sha = async (data: BufferSource) => new Uint8Array(await crypto.subtle.digest('SHA-256', data))
+const hex = (sum: Uint8Array, length: number) => [...sum].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, length)
 /** The same fingerprint the reader gives a version of a piece. */
-export async function version(xml: string): Promise<string> {
-  const sum = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(xml))
-  return [...new Uint8Array(sum)].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('')
+export const version = async (xml: string) => hex(await sha(new TextEncoder().encode(xml)), 16)
+/** The same fingerprint the reader gives the pictures of the pages of a piece. */
+export async function look(pages: Blob[]): Promise<string> {
+  const sums = await Promise.all(pages.map(async (p) => sha(await p.arrayBuffer())))
+  return hex(await sha(await new Blob(sums).arrayBuffer()), 24)
+}
+/** As the reader wrote it. A correction made on this device writes it anew, without the space in <chord />. */
+export const untouched = (xml: string) => xml.includes(' />')
+
+/** Where a piece is in the history: by its scan or, when that is gone, by its pages having been scanned again. */
+async function whereabouts(p: Piece, past: Past[]) {
+  const all = past.flatMap((s) => s.pieces.map((x, n) => ({ ...x, scan: s.id, n })))
+  const there = all.find((x) => p.source === `${x.scan}/${x.n}`)
+  if (there || !p.pages) return there
+  const own = await look(await loadPages(p.id))
+  const same = all.filter((x) => x.look === own)
+  // Two pieces can be on the same page.
+  return same.find((x) => x.title === p.title) ?? (new Set(same.map((x) => x.title)).size === 1 ? same[0] : undefined)
+}
+/** What a piece becomes when it is taken from the history again. The settings for listening stay. */
+async function fetched(there: { scan: string; n: number }): Promise<Partial<Piece>> {
+  const { xml } = await pastPiece(there.scan, there.n)
+  return { xml, source: `${there.scan}/${there.n}`, staves: null, names: {}, tune: undefined }
 }
 
-/** Replaces copies that were read better since; a copy that was corrected on this device is left alone. */
+/** Replaces copies that aren't the newest reading; a copy that was corrected on this device is left alone. */
 export async function refresh(pieces: Piece[], past: Past[]): Promise<number> {
   let changed = 0
   if (!globalThis.crypto?.subtle) return changed
   for (const p of pieces) {
-    const [id, n] = p.source?.split('/') ?? []
-    const there = past.find((s) => s.id === id)?.pieces[Number(n)]
-    if (!there?.earlier?.includes(await version(p.xml))) continue
-    const found = await pastPiece(id, Number(n))
-    await savePiece({ ...p, xml: found.xml, staves: null, names: {}, tune: undefined })
+    if (!untouched(p.xml)) continue
+    const there = await whereabouts(p, past)
+    if (!there?.version || there.version === (await version(p.xml))) continue
+    await savePiece({ ...p, ...(await fetched(there)) })
     changed++
   }
   return changed
+}
+
+/** The newest reading of one piece, whatever was changed here. */
+export async function again(p: Piece): Promise<Partial<Piece>> {
+  const there = await whereabouts(p, await history())
+  if (!there) throw new Error('This piece isn’t in the scan history any more. Scan its pages again.')
+  return fetched(there)
 }

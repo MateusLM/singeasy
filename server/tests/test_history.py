@@ -52,6 +52,15 @@ def test_a_correction_remembers_the_earlier_version(kept):
     assert "earlier" not in first and history.piece(kept, 1)["xml"] == "<better/>"
 
 
+def test_a_piece_is_known_by_its_pages(kept):
+    page = history.folder(kept) / "page000.jpg"
+    listed = history.listing()[0]
+    assert [p["look"] for p in listed["pieces"]] == [history.look([page])] * 2
+    # kept, so that it isn't worked out every time, and still there after a correction
+    history.correct(kept, 1, "<better/>")
+    assert history.load(kept)["pieces"][1]["look"] == history.look([page])
+
+
 @pytest.mark.parametrize("key", ["..", "../x", "", "20260101-000000-0000000g"])
 def test_only_its_own_folders(key):
     with pytest.raises(KeyError):
