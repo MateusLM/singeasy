@@ -34,7 +34,7 @@ def test_syllables():
 
 def test_capitals_inside_a_word_are_misread():
     row = syllables([Word("nos-SO", 0, 0, 60, 9), Word("cO", 80, 0, 90, 9), Word("SAL-VA-ÇÃO", 100, 0, 200, 9)])
-    assert [s.text for s in row] == ["nos", "so", "cO", "SAL", "VA", "ÇÃO"]
+    assert [s.text for s in row] == ["nos", "so", "co", "SAL", "VA", "ÇÃO"]
 
 
 def test_verses_stop_where_something_else_begins():

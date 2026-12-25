@@ -17,6 +17,7 @@ import numpy as np
 import pedalboard
 import soundfile as sf
 from scipy.ndimage import uniform_filter1d
+from scipy.signal import resample
 
 RATE = 44100
 STEPS = {"c": 0, "c#": 1, "d": 2, "d#": 3, "e": 4, "f": 5, "f#": 6, "g": 7, "g#": 8, "a": 9, "a#": 10, "b": 11}
@@ -51,6 +52,28 @@ def move(x: np.ndarray, semitones: float, voice: bool) -> np.ndarray:
     return y.T.astype("float32")
 
 
+def cents_off(x: np.ndarray, midi: float) -> float:
+    """How far a held note is from its pitch, judged by all its harmonics together."""
+    y = x[int(0.8 * RATE) : int(5.5 * RATE)].mean(1)
+    size = 1 << 20
+    spectrum = np.sqrt(np.abs(np.fft.rfft(y * np.hanning(len(y)), size)))
+    # Many singers make a hill, not a peak: look at it a little blurred.
+    spectrum = uniform_filter1d(spectrum, 25)
+    offsets = np.arange(-70, 70.5, 1.0)
+    f0 = 440 * 2 ** ((midi - 69 + offsets / 100) / 12)
+    score = sum(spectrum[np.clip((h * f0 * size / RATE).round().astype(int), 0, len(spectrum) - 1)] / h**0.5 for h in range(1, 9))
+    return float(offsets[np.argmax(score)])
+
+
+def tune(x: np.ndarray, midi: float) -> np.ndarray:
+    for _ in range(2):
+        off = cents_off(x, midi)
+        if abs(off) < 2:
+            break
+        x = resample(x, int(len(x) * 2 ** (off / 1200))).astype("float32")
+    return x
+
+
 def finish(x: np.ndarray, seconds: float, held: tuple[float, float] | None) -> np.ndarray:
     m = np.abs(x).max(1)
     x = x[max(0, int(np.argmax(m > 0.03 * m.max())) - int(0.004 * RATE)) :][: int(seconds * RATE)].copy()
@@ -71,13 +94,19 @@ def finish(x: np.ndarray, seconds: float, held: tuple[float, float] | None) -> n
 
 
 def write(out: Path, name: str, notes: dict[int, np.ndarray], seconds: float, held: tuple[float, float] | None) -> None:
-    data = {}
+    data, before, after = {}, [], []
     for midi, x in sorted(notes.items()):
+        if held and name != "pedal":  # whose pipes sound an octave lower as well
+            before.append(cents_off(x, midi))
+            x = tune(x, midi)
+            after.append(cents_off(x, midi))
         f = io.BytesIO()
         with sf.SoundFile(f, "w", RATE, 2, format="MP3", subtype="MPEG_LAYER_III", compression_level=0.62) as s:
             s.write(finish(x, seconds, held))
         data[midi] = base64.b64encode(f.getvalue()).decode()
     (out / f"{name}.json").write_text(json.dumps({"held": held, "notes": data}))
+    if before:
+        print(f"{name}: off by {np.round(before).astype(int).tolist()} cents, now {np.round(after).astype(int).tolist()}")
     print(f"{name}: {len(data)} notes {min(data)}-{max(data)}, {(out / f'{name}.json').stat().st_size / 1e6:.1f} MB")
 
 

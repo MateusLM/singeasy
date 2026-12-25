@@ -27,7 +27,7 @@ class Syllable:
     joins: bool = False  # a hyphen after it
 
 
-HYPHENS = "-\u00ad\u2010\u2011\u2012\u2013\u2014"
+HYPHENS = "-\u00ad\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u30fc\u4e00"
 MUSIC_FONTS = re.compile(
     r"feta|emmentaler|parmesan|maestro|opus|sonata|petrucci|bravura|leland|leipzig|gonville|engraver|inkpen|music|mscore|finale|"
     r"broadway|jazz|helsinki|reprise|chaconne|november|november2|toccata|musisync|rosegarden|musejazz|gootville|marl|notes|capella|"
@@ -130,6 +130,9 @@ def syllables(words: list[Word]) -> list[Syllable]:
         if (a.joins or b.joined) and b.text[:2].upper() == b.text[:2] and re.search(r"[a-z\u00e0-\u00ff]", a.text + b.text[2:]):
             b.text = b.text.lower()
         a.joins = b.joined = a.joins or b.joined
+    for x in out:
+        if re.search(r"[a-z\u00e0-\u00ff][A-Z\u00c0-\u00de]", x.text):  # "cO"
+            x.text = x.text[0] + x.text[1:].lower()
     if out:
         out[-1].joins = hyphen
     return out

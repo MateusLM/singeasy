@@ -1,7 +1,22 @@
 // Keeps the app, the fonts and the sounds on the device, so that saved pieces play without a connection.
-const CACHE = 'singeasy-1'
-self.addEventListener('install', () => self.skipWaiting())
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()))
+const CACHE = 'singeasy-2'
+self.addEventListener('install', (e) => {
+  self.skipWaiting()
+  // The first visit has to be enough: the page itself was loaded before this could keep it.
+  e.waitUntil(
+    caches.open(CACHE).then(async (cache) => {
+      const page = await fetch('./', { cache: 'no-cache' })
+      const parts = [...(await page.clone().text()).matchAll(/(?:src|href)="(\.\/assets\/[^"]+)"/g)].map((m) => m[1])
+      await cache.put('./', page)
+      await Promise.all(parts.map((p) => cache.add(p)))
+    }),
+  )
+})
+self.addEventListener('activate', (e) =>
+  e.waitUntil(
+    caches.keys().then((all) => Promise.all(all.filter((k) => k.startsWith('singeasy-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()),
+  ),
+)
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url)
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.includes('/api/')) return
