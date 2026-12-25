@@ -11,7 +11,8 @@ self.addEventListener('fetch', (e) => {
       const saved = await cache.match(e.request)
       if (fixed && saved) return saved
       try {
-        const fresh = await fetch(e.request)
+        // GitHub lets browsers reuse a page for ten minutes; ask every time, so that a new version shows at once.
+        const fresh = await fetch(e.request.url, { cache: fixed ? 'default' : 'no-cache' })
         if (fresh.ok) cache.put(e.request, fresh.clone())
         return fresh
       } catch (err) {
