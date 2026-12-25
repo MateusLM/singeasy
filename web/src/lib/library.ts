@@ -20,7 +20,7 @@ export interface Piece {
   volumes: Record<string, number>
   tempo: number | null // quarters a minute
   transpose: number
-  sound: 'choir' | 'piano'
+  sound: 'choir' | 'strings' | 'piano'
   instruments?: Record<string, SoundName> // chosen instead of what the score says
   hideWords?: boolean
   show?: 'all' | 'choir' | 'mine' // which staves are drawn

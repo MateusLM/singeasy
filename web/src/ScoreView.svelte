@@ -5,7 +5,7 @@
   import Icon from './Icon.svelte'
   import { again, deletePiece, loadPages, savePiece, untouched, type Balance, type Piece } from './lib/library'
   import { engrave, toMidi } from './lib/engrave'
-  import { Player } from './lib/player'
+  import { Player, type Choir } from './lib/player'
   import { Microphone, distance } from './lib/pitch'
   import {
     Clock, assignNotes, beatLength, describe, guessStaves, lengthOf, moveStep, nameOf, onlyParts, parseXml, perform, pitchOf, readScore, setAlter,
@@ -41,7 +41,7 @@
 
   const sounds = $derived(
     new Map<string, SoundName>(
-      tracks.map((t) => [t.id, piece.instruments?.[t.id] ?? (t.kind === 'voice' && piece.sound === 'piano' ? 'piano' : soundOf(t, performance))]),
+      tracks.map((t) => [t.id, piece.instruments?.[t.id] ?? (t.kind === 'voice' && piece.sound !== 'choir' ? piece.sound : soundOf(t, performance))]),
     ),
   )
   const INSTRUMENTS: [SoundName, string][] = [
@@ -73,6 +73,18 @@
 
   // ---- Sound ---------------------------------------------------------------------------------
   $effect(() => player.setEcho(!piece.dry))
+  // The choir one likes is the same for every piece.
+  const CHOIRS: [Choir, string][] = [['full', 'Full choir'], ['soft', 'Soft choir, on “ooh”'], ['small', 'Small group']]
+  const liked = localStorage.getItem('singeasy-choir')
+  let choir = $state<Choir>(CHOIRS.find(([id]) => id === liked)?.[0] ?? 'full')
+  $effect(() => player.setChoir(choir))
+  function chooseVoices(id: string) {
+    const kind = CHOIRS.find(([c]) => c === id)?.[0]
+    piece.sound = kind ? 'choir' : (id as Piece['sound'])
+    if (!kind) return
+    choir = kind
+    localStorage.setItem('singeasy-choir', kind)
+  }
   $effect(() => player.load(performance, clock, score.measures))
   $effect(() => {
     player.metronome = piece.metronome
@@ -884,7 +896,10 @@
       </div>
       <div class="line">
         <span>Voices sound like</span>
-        <select aria-label="Voices sound like" bind:value={piece.sound}><option value="choir">A choir</option><option value="piano">A piano</option></select>
+        <select aria-label="Voices sound like" value={piece.sound === 'choir' ? choir : piece.sound} onchange={(e) => chooseVoices(e.currentTarget.value)}>
+          {#each CHOIRS as [id, name]}<option value={id}>{name}</option>{/each}
+          <option value="strings">Strings</option><option value="piano">Piano</option>
+        </select>
       </div>
       {#each tracks.filter((t) => t.kind === 'instrument') as t (t.id)}
         <div class="line">
