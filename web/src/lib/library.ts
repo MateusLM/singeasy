@@ -85,9 +85,35 @@ const away = READER !== '' && READER !== location.origin
 const NO_READER = 'This page has no reader, so it can only open MusicXML files.'
 
 export class Gone extends Error {}
+/** The library asks for the code of the choir. */
+export class Locked extends Error {}
+/** These same files are in the library already. */
+export class Known extends Error {
+  constructor(public scan: string) {
+    super('This score is already in the library.')
+  }
+}
+
+const CODE = 'singeasy-code'
+export const useCode = (code: string) => localStorage.setItem(CODE, code.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase())
+export const forgetCode = () => localStorage.removeItem(CODE)
+/** An invitation is a link that ends in #code=...; true when this was one. What comes after # is never sent to the website. */
+export function takeInvitation(): boolean {
+  const code = /^#code=(.+)$/.exec(location.hash)?.[1]
+  if (!code) return false
+  try {
+    useCode(decodeURIComponent(code))
+  } catch {
+    // a damaged link: the code can still be typed
+  }
+  window.history.replaceState(null, '', location.pathname + location.search)
+  return true
+}
 
 async function call(path: string, init: RequestInit = {}): Promise<Response> {
   let r: Response
+  const code = localStorage.getItem(CODE)
+  if (code) init = { ...init, headers: { ...(init.headers as Record<string, string>), 'X-Singeasy-Code': code } }
   try {
     r = await fetch(away ? READER + path : path, init)
   } catch {
@@ -95,14 +121,15 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
       // Browsers ask before a public page may reach a private computer, and only say "failed" when it was refused.
       const asked = await navigator.permissions?.query({ name: 'local-network-access' as PermissionName }).then((p) => p.state, () => '')
       if (asked === 'denied')
-        throw new Error('This browser is not letting the page reach your PC. Open the settings of this page, beside its address, and allow access to the local network.')
-      throw new Error('Your PC can’t be reached. It has to be on, and Tailscale connected on this device.')
+        throw new Error('This browser is not letting the page reach the library. Open the settings of this page, beside its address, and allow access to the local network.')
+      throw new Error('The library can’t be reached. Check your connection; if that is fine, the computer that keeps it is probably off.')
     }
     throw new Error('The reader can’t be reached. Check that this device is connected and the server is running.')
   }
   if (!r.ok) {
     if (r.status === 404 && init.method !== 'POST') throw new Gone('The reader no longer has these pages. Send them again.')
     const detail = await r.json().then((j) => j.detail, () => null)
+    if (r.status === 401 && typeof detail === 'string') throw new Locked(detail)
     if (detail === null && !away && init.method === 'POST')
       throw new Error(NO_READER)
     throw new Error(typeof detail === 'string' ? detail : `The reader answered with an error (${r.status}).`)
@@ -136,12 +163,13 @@ export async function wait(id: string, progress: (done: number, pages: number) =
       s = await (await call(`/api/scans/${id}`)).json()
       misses = 0
     } catch (e) {
-      if (e instanceof Gone || ++misses > 10) throw e // the phone may just have been asleep
+      if (e instanceof Gone || e instanceof Locked || ++misses > 10) throw e // the phone may just have been asleep
     }
     signal.throwIfAborted()
     if (s) {
       progress(s.done, s.pages)
       if (s.state === 'failed') throw new Error(s.error)
+      if (s.state === 'known') throw new Known(s.known)
       if (s.state === 'done') return { id, pages: s.pages, music: s.music }
     }
     await new Promise((r) => setTimeout(r, 1000))
@@ -164,14 +192,17 @@ export const divide = async (scan: Scan, starts: number[], titles: string[]): Pr
 export const picture = async (id: string, page: number) => (await call(`/api/scans/${id}/pages/${page}`)).blob()
 export const forget = (id: string) => void call(`/api/scans/${id}`, { method: 'DELETE' }).catch(() => {})
 
-// ---- What was scanned before, on any device: kept by the reader
+// ---- The shared library: what anybody scanned, kept by the reader
 export interface Past {
   id: string
   name: string
   created: number // seconds
   pages: number
-  pieces: { title: string; pages: number[]; version?: string; look?: string }[]
+  pieces: { title: string; pages: number[]; version?: string; look?: string; composer?: string; words?: string; printed?: string }[]
+  pdf?: string // where to download it
+  deletable?: boolean
 }
+export const pdfLink = (s: Past) => (away ? READER : '') + s.pdf
 export const history = async (): Promise<Past[]> => {
   const r = await call('/api/history')
   // GitHub Pages answers with a page of its own.
@@ -227,6 +258,6 @@ export async function refresh(pieces: Piece[], past: Past[]): Promise<number> {
 /** The newest reading of one piece, whatever was changed here. */
 export async function again(p: Piece): Promise<Partial<Piece>> {
   const there = await whereabouts(p, await history())
-  if (!there) throw new Error('This piece isn’t in the scan history any more. Scan its pages again.')
+  if (!there) throw new Error('This piece isn’t in the shared library any more. Scan its pages again.')
   return fetched(there)
 }

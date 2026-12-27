@@ -69,3 +69,61 @@ def test_only_the_owner_and_known_websites(client, monkeypatch):
     monkeypatch.setattr(server, "OWNER", "me@example.com")
     assert ask() == ask(tailscale_user_login="you@example.com") == 403
     assert ask(tailscale_user_login="me@example.com") == 404
+
+
+def test_the_choir_code(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "OWNER", "me@example.com")
+    monkeypatch.setattr(server, "CODE", "abcde-fghjk")
+    monkeypatch.setattr(server, "wrong", {})
+    page = tmp_path / "page.jpg"
+    Image.new("RGB", (210, 297), "white").save(page)
+    key = server.history.new_id()
+    server.history.save(key, "Missa", [page], [{"title": "Santo", "pages": [0], "xml": "<a/>"}], digest="secret")
+
+    def ask(path="/api/history", method="GET", **headers):
+        return client.request(method, path, headers={k.replace("_", "-"): v for k, v in headers.items()})
+
+    try:
+        assert ask().status_code == ask(x_singeasy_code="abcde").status_code == 401
+        listed = next(s for s in ask(x_singeasy_code="ABCDE fghjk").json() if s["id"] == key)
+        assert listed["deletable"] is False and "digest" not in listed
+        # Its link works by itself, for that PDF only
+        assert ask(listed["pdf"]).content.startswith(b"%PDF-")
+        assert ask(listed["pdf"][:-1]).status_code == 401
+        assert ask(listed["pdf"].replace(key, server.history.new_id())).status_code == 401
+        assert ask(f"/api/history/{key}/pages/0?" + listed["pdf"].split("?")[1]).status_code == 401
+        # The choir doesn't delete, nor does somebody on the internet who claims to be the owner
+        assert ask(f"/api/history/{key}", "DELETE", x_singeasy_code="abcdefghjk").status_code == 403
+        assert ask(tailscale_user_login="me@example.com", tailscale_funnel_request="?1").status_code == 401
+        assert next(s for s in ask(tailscale_user_login="me@example.com").json() if s["id"] == key)["deletable"] is True
+        # Guessing ends soon, for that address only
+        for _ in range(server.WRONG_CODES):
+            assert ask(x_singeasy_code="guess", x_forwarded_for="6.6.6.6").status_code == 401
+        assert ask(x_singeasy_code="abcdefghjk", x_forwarded_for="6.6.6.6").status_code == 429
+        assert ask(x_singeasy_code="abcdefghjk", x_forwarded_for="7.7.7.7").status_code == 200
+    finally:
+        server.history.delete(key)
+
+
+def test_files_that_are_too_big_or_from_strangers_are_not_received(client, monkeypatch):
+    received = []
+    monkeypatch.setattr(server.history, "digest", lambda files: received.append(files) or "")
+    monkeypatch.setattr(server, "MAX_BYTES", 1000 - (1 << 20))
+    assert client.post("/api/scans", files=[("files", ("a.pdf", b"x" * 2000))]).status_code == 413
+    assert client.post("/api/scans", content=iter([b"x"])).status_code == 411
+    monkeypatch.setattr(server, "CODE", "abc")
+    assert client.post("/api/scans", files=[("files", ("a.pdf", b"x"))]).status_code == 401
+    assert not received
+
+
+def test_the_same_files_are_read_once(client, tmp_path):
+    page, sent = tmp_path / "page.jpg", tmp_path / "sent.pdf"
+    page.write_bytes(b"picture")
+    sent.write_bytes(b"%PDF-1.4 the same booklet")
+    key = server.history.new_id()
+    server.history.save(key, "Missa", [page], [{"title": "Santo", "pages": [0], "xml": "<a/>"}], digest=server.history.digest([sent]))
+    try:
+        s = client.get(f"/api/scans/{send(client, ('other name.pdf', sent.read_bytes(), 'application/pdf'))}").json()
+        assert s["state"] == "known" and s["known"] == key
+    finally:
+        server.history.delete(key)

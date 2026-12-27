@@ -11,7 +11,7 @@ vi.mock('idb-keyval', () => {
     entries: async (s: string) => [...of(s)],
   }
 })
-import { again, listPieces, loadPiece, look, newPiece, refresh, savePages, savePiece, version, type Past } from '../src/lib/library'
+import { Known, Locked, again, history, listPieces, loadPiece, look, newPiece, refresh, savePages, savePiece, takeInvitation, version, wait, type Past } from '../src/lib/library'
 
 const OLD = '<score><chord /></score>'
 const NEW = '<score><chord /><better /></score>'
@@ -60,5 +60,30 @@ it('does not guess between two pieces on one page', async () => {
   past[0].pieces.push({ ...past[0].pieces[0], title: 'Santo' })
   const id = await add(OLD, 'gone/3', 'Renamed')
   expect(await refresh(await listPieces(), past)).toBe(0)
-  await expect(again((await loadPiece(id))!)).rejects.toThrow('isn’t in the scan history')
+  await expect(again((await loadPiece(id))!)).rejects.toThrow('isn’t in the shared library')
+})
+
+it('takes the code from an invitation and sends it from then on', async () => {
+  const sent: unknown[] = []
+  vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+    sent.push(init.headers)
+    return new Response('[]', { headers: { 'content-type': 'application/json' } })
+  })
+  location.hash = '#some-piece'
+  expect(takeInvitation()).toBe(false)
+  location.hash = '#code=ABCDE-fghjk'
+  expect(takeInvitation()).toBe(true)
+  expect(location.hash).toBe('')
+  await history()
+  expect(sent).toEqual([{ 'X-Singeasy-Code': 'abcdefghjk' }])
+  localStorage.clear()
+})
+
+it('tells a closed library and a known score from other trouble', async () => {
+  vi.stubGlobal('fetch', async () => new Response('{"detail":"The library opens with a code."}', { status: 401 }))
+  await expect(history()).rejects.toBeInstanceOf(Locked)
+  vi.stubGlobal('fetch', async () => new Response('{"state":"known","known":"abc","done":0,"pages":0}'))
+  const e = await wait('x', () => {}, new AbortController().signal).catch((e) => e)
+  expect(e).toBeInstanceOf(Known)
+  expect(e.scan).toBe('abc')
 })

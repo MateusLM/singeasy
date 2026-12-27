@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 import app as server
 import history
@@ -65,3 +66,40 @@ def test_a_piece_is_known_by_its_pages(kept):
 def test_only_its_own_folders(key):
     with pytest.raises(KeyError):
         history.folder(key)
+
+
+SONG = """<score-partwise><identification><creator type="composer">J. Rutter</creator></identification><part id="P1"><measure>
+<note><lyric number="1"><syllabic>begin</syllabic><text>Glo</text></lyric><lyric number="2"><syllabic>single</syllabic><text>Paz</text></lyric></note>
+<note><lyric number="1"><syllabic>middle</syllabic><text>ri</text></lyric></note>
+<note><lyric number="1"><syllabic>end</syllabic><text>a,</text></lyric><lyric number="2"><text>paz</text></lyric></note>
+</measure></part></score-partwise>"""
+
+
+def test_the_words_can_be_searched(kept):
+    assert history.sung(SONG) == ("J. Rutter", "paz gloria")
+    assert history.sung("not a score") == ("", "")
+    assert next(s for s in history.listing() if s["id"] == kept)["pieces"][0]["words"] == ""
+    history.correct(kept, 0, SONG)
+    first = next(s for s in history.listing() if s["id"] == kept)["pieces"][0]
+    assert first["words"] == "paz gloria" and first["composer"] == "J. Rutter"
+
+
+def test_the_pdf_that_was_sent_or_one_of_the_pages(tmp_path):
+    client = TestClient(server.app)
+    page, sent = tmp_path / "page.jpg", tmp_path / "sent.pdf"
+    Image.new("RGB", (210, 297), "white").save(page)
+    sent.write_bytes(b"%PDF-as sent")
+    pieces = [{"title": "Santo", "pages": [0], "xml": "<a/>"}]
+    photos, booklet = history.new_id(), history.new_id()
+    history.save(photos, "", [page, page], pieces)
+    history.save(booklet, "Missa: do/Galo", [page], pieces, original=sent, digest="abc")
+    try:
+        r = client.get(f"/api/history/{booklet}/pdf")
+        assert r.content == b"%PDF-as sent" and "Missa%20do%20Galo.pdf" in r.headers["content-disposition"]
+        r = client.get(f"/api/history/{photos}/pdf")
+        assert r.content.startswith(b"%PDF-") and 'filename="Santo.pdf"' in r.headers["content-disposition"]
+        assert not list(history.folder(photos).glob("*.new"))
+        assert history.known("abc") == booklet and history.known("abd") is None and history.known("") is None
+    finally:
+        history.delete(photos)
+        history.delete(booklet)

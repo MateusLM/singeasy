@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    Gone, deletePast, divide, forget, history, isMusicXml, listPieces, newPiece, pastPicture, pastPiece, picture, readMusicXml, refresh, savePages, savePiece, send, wait,
+    Gone, Known, Locked, deletePast, divide, forget, forgetCode, history, isMusicXml, listPieces, newPiece, pastPicture, pastPiece, pdfLink, picture, readMusicXml, refresh, savePages, savePiece, send, useCode, wait,
     type MusicPage, type Past, type Piece, type Scan,
   } from './lib/library'
+  import { search } from './lib/search'
   import { openingTune, parseXml, readScore } from './lib/score'
   import Icon from './Icon.svelte'
   import Tune from './Tune.svelte'
@@ -100,7 +101,8 @@
       const name = files.length === 1 && isPdf(files[0]) ? cleanName(files[0].name) : ''
       localStorage.setItem(PENDING, JSON.stringify({ id, name, since: reading.since }))
     } catch (e) {
-      if (!stop.signal.aborted) error = (e as Error).message
+      if (e instanceof Locked) locked = e.message
+      if (!stop.signal.aborted) error = e instanceof Locked ? 'Reading a score needs the code of your choir. Enter it below, under Shared library.' : (e as Error).message
       reading = null
       return
     }
@@ -126,8 +128,9 @@
         await finish()
       }
     } catch (e) {
-      if (!stop.signal.aborted) error = (e as Error).message
-      if (stop.signal.aborted || !/can’t be reached/.test((e as Error).message)) localStorage.removeItem(PENDING)
+      if (e instanceof Known) await show(e)
+      else if (!stop.signal.aborted) error = (e as Error).message
+      if (stop.signal.aborted || !(e instanceof Locked || /can’t be reached/.test((e as Error).message))) localStorage.removeItem(PENDING)
     } finally {
       reading = null
       stop = null
@@ -177,26 +180,52 @@
     split = []
     review = null
   }
-  // ---- History ---------------------------------------------------------------------------------
+  /** The files that were sent are in the library already. */
+  async function show(e: Known) {
+    tray.forEach((t) => URL.revokeObjectURL(t.url))
+    tray = []
+    query = ''
+    unfolded[e.scan] = true
+    notice = `${e.message} It is open below.`
+    await loadPast()
+  }
+  // ---- The shared library ---------------------------------------------------------------------------------
   let past = $state.raw<Past[] | null>(null)
   let getting = $state('') // the piece or scan being fetched
   let sure = $state('')
   let unfolded = $state<Record<string, boolean>>({}) // remembered, or any change in a card would fold it again
   const here = $derived(new Map(pieces.filter((p) => p.source).map((p) => [p.source!, p.id])))
 
-  let why = $state('') // why there is no history to show
+  let query = $state('')
+  const hits = $derived(past && query.trim() ? search(past, query) : null)
+  const MOST = 60 // shown at once
+  let notice = $state('')
+  let locked = $state('') // what the library says when it wants the code
+  let code = $state('')
+  async function unlock(e: SubmitEvent) {
+    e.preventDefault()
+    useCode(code)
+    error = ''
+    await loadPast()
+    if (locked) return forgetCode()
+    code = ''
+    if (!reading) void follow() // a scan that was waiting for the code
+  }
+
+  let why = $state('') // why there is no library to show
   let looking = $state(false)
   let updated = $state(0) // copies replaced by a better reading
   async function loadPast() {
     looking = true
     try {
       past = await history()
-      why = ''
+      why = locked = ''
       const newer = await refresh(pieces.length ? pieces : await listPieces(), past)
       if (newer) await showPieces()
       updated = newer || updated
     } catch (e) {
       past = null
+      locked = e instanceof Locked ? e.message : ''
       why = (e as Error).message
     }
     looking = false
@@ -274,6 +303,7 @@
   </header>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if notice}<p class="notice" role="status">{notice}</p>{/if}
 
   <section class="add" aria-label="Add a score">
     {#if reading}
@@ -313,6 +343,7 @@
             </li>
           {/each}
         </ol>
+        <p class="shared">Everyone with the choir’s code will be able to find, play and download this.</p>
         <button class="main" onclick={read}>Read {tray.length === 1 ? 'this score' : `these ${tray.length} pages`}</button>
       {/if}
       <div class="pick">
@@ -333,7 +364,7 @@
     <section aria-label="Your pieces">
       {#if pieces.length}
         <h2>Your pieces</h2>
-        {#if updated}<p class="quiet" role="status">{updated === 1 ? 'One piece was' : `${updated} pieces were`} updated from your PC.</p>{/if}
+        {#if updated}<p class="quiet" role="status">{updated === 1 ? 'One piece was' : `${updated} pieces were`} updated from the library.</p>{/if}
         <ul class="pieces">
           {#each pieces as p (p.id)}
             <li>
@@ -352,48 +383,80 @@
         </div>
       {/if}
     </section>
-    {#if !past?.length}
-      <section aria-label="Scan history">
-        <h2>Scan history</h2>
-        {#if looking}
-          <p class="quiet" role="status">Asking your PC. If the browser asks to reach devices on your local network, allow it.</p>
-        {:else if why}
-          <p class="quiet">{why}</p>
-          <button class="again" onclick={loadPast}>Try again</button>
-        {:else}
-          <p class="quiet">Nothing was scanned yet. What you scan will be kept here for all your devices.</p>
-        {/if}
-      </section>
-    {:else}
-      <section aria-label="Scan history">
-        <h2>Scan history</h2>
-        <p class="quiet">Kept on your PC, for all your devices. Opening a piece puts a copy on this one.</p>
-        {#each past as s (s.id)}
-          <details class="scan" open={unfolded[s.id] ?? past.length === 1} ontoggle={(e) => (unfolded[s.id] = e.currentTarget.open)}>
-            <summary>
-              <span class="title">{s.name || s.pieces[0]?.title || 'Scan'}</span>
-              <span class="quiet">{day(s.created * 1000)}, {s.pieces.length} piece{s.pieces.length === 1 ? '' : 's'} on {s.pages} page{s.pages === 1 ? '' : 's'}</span>
-            </summary>
-            <ol>
-              {#each s.pieces as p, n}
+    <section aria-labelledby="library">
+      <h2 id="library">Shared library</h2>
+      {#if locked}
+        <form class="code" onsubmit={unlock}>
+          <label for="code">{locked}</label>
+          <div>
+            <input id="code" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Choir code" bind:value={code} />
+            <button class="main" disabled={!code.trim() || looking}>{looking ? 'Opening' : 'Open'}</button>
+          </div>
+        </form>
+      {:else if looking && !past}
+        <p class="quiet" role="status">Opening the library. If the browser asks to reach devices on your local network, allow it.</p>
+      {:else if !past}
+        <p class="quiet">{why}</p>
+        <button class="again" onclick={loadPast}>Try again</button>
+      {:else if !past.length}
+        <p class="quiet">Nothing is here yet. Every score that somebody in the choir reads will be, for everyone.</p>
+      {:else}
+        <p class="quiet">Every score the choir has read. Opening a piece puts a copy on this device.</p>
+        <div class="search">
+          <Icon name="search" />
+          <input type="search" aria-label="Search the library" placeholder="Title, composer or words" enterkeyhint="search" bind:value={query} />
+        </div>
+        {#if hits}
+          <p class="quiet count" role="status">
+            {hits.length === 0 ? 'Nothing found. Try fewer words, or only their beginning.' : hits.length === 1 ? 'One piece' : `${hits.length} pieces`}{hits.length > MOST ? `, the first ${MOST} shown` : ''}
+          </p>
+          {#if hits.length}
+            <ul class="scan hits">
+              {#each hits.slice(0, MOST) as h (`${h.scan.id}/${h.n}`)}
                 <li>
-                  <button onclick={() => openPast(s, n)} disabled={!!getting}>
-                    <span>{p.title}</span>
-                    <span class="quiet">{getting === `${s.id}/${n}` ? 'Opening' : here.has(`${s.id}/${n}`) ? 'On this device' : ''}</span>
+                  <button onclick={() => openPast(h.scan, h.n)} disabled={!!getting}>
+                    <span class="hit">
+                      <span class="title">{h.scan.pieces[h.n].title}</span>
+                      <span class="quiet">{[h.scan.pieces[h.n].composer, h.scan.name || day(h.scan.created * 1000), h.inside ? 'found on the page' : ''].filter(Boolean).join(', ')}</span>
+                    </span>
+                    <span class="quiet">{getting === `${h.scan.id}/${h.n}` ? 'Opening' : here.has(`${h.scan.id}/${h.n}`) ? 'On this device' : ''}</span>
                   </button>
+                  {#if h.scan.pdf}<a class="button get" href={pdfLink(h.scan)} aria-label="Download the PDF with {h.scan.pieces[h.n].title}"><Icon name="download" /></a>{/if}
                 </li>
               {/each}
-            </ol>
-            <div class="scan-actions">
-              {#if s.pieces.some((_, n) => !here.has(`${s.id}/${n}`))}
-                <button class="main" onclick={() => addAll(s)} disabled={!!getting}>{getting === s.id ? 'Adding' : 'Put all on this device'}</button>
-              {/if}
-              <button class="plain danger" onclick={() => removePast(s)} disabled={!!getting}>{sure === s.id ? 'Tap again to delete for good' : 'Delete from the history'}</button>
-            </div>
-          </details>
-        {/each}
-      </section>
-    {/if}
+            </ul>
+          {/if}
+        {:else}
+          {#each past as s (s.id)}
+            <details class="scan" open={unfolded[s.id] ?? past.length === 1} ontoggle={(e) => (unfolded[s.id] = e.currentTarget.open)}>
+              <summary>
+                <span class="title">{s.name || s.pieces[0]?.title || 'Scan'}</span>
+                <span class="quiet">{day(s.created * 1000)}, {s.pieces.length} piece{s.pieces.length === 1 ? '' : 's'} on {s.pages} page{s.pages === 1 ? '' : 's'}</span>
+              </summary>
+              <ol>
+                {#each s.pieces as p, n}
+                  <li>
+                    <button onclick={() => openPast(s, n)} disabled={!!getting}>
+                      <span>{p.title}</span>
+                      <span class="quiet">{getting === `${s.id}/${n}` ? 'Opening' : here.has(`${s.id}/${n}`) ? 'On this device' : ''}</span>
+                    </button>
+                  </li>
+                {/each}
+              </ol>
+              <div class="scan-actions">
+                {#if s.pdf}<a class="button" href={pdfLink(s)}><Icon name="download" />Download the PDF</a>{/if}
+                {#if s.pieces.some((_, n) => !here.has(`${s.id}/${n}`))}
+                  <button onclick={() => addAll(s)} disabled={!!getting}>{getting === s.id ? 'Adding' : 'Put all on this device'}</button>
+                {/if}
+                {#if s.deletable}
+                  <button class="plain danger" onclick={() => removePast(s)} disabled={!!getting}>{sure === s.id ? 'Tap again to delete for everyone' : 'Delete from the library'}</button>
+                {/if}
+              </div>
+            </details>
+          {/each}
+        {/if}
+      {/if}
+    </section>
   {/if}
 </main>
 
@@ -406,9 +469,11 @@
   h1 { font: 500 clamp(3.4rem, 15vw, 5.5rem) / 0.95 var(--serif); margin: 0; letter-spacing: -0.03em; }
   header p { font-size: 1.3rem; line-height: 1.3; margin: 0.6rem 0 0; color: var(--on-night-soft); }
   main > :global(:not(header)) { max-width: 64rem; margin-inline: auto; }
-  main > .error { margin: 0 1.25rem 1rem; }
+  main > .error, main > .notice { margin: 1rem 1.25rem; }
+  .notice { background: #e6f7f1; color: #0b5a45; border-radius: var(--round); padding: 0.85rem 1.1rem; }
+  .shared { margin: 0 0 0.8rem; }
   .add { position: relative; background: var(--paper); border-radius: 1.4rem; padding: 1.25rem; margin: -3.2rem 0.75rem 1.75rem; box-shadow: 0 1rem 2.5rem -1.2rem #17153a66; }
-  .error + .add { margin-top: 0; }
+  .error + .add, .notice + .add { margin-top: 0; }
   .pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.6rem; }
   .pick .button { min-height: 3.5rem; font-size: 1.125rem; }
   .pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -455,6 +520,21 @@
   .scan li button { width: 100%; justify-content: space-between; background: none; font-weight: 400; text-align: left; padding-inline: 0.6rem; border-radius: 0.6rem; }
   @media (hover: hover) { .scan li button:hover:not(:disabled) { background: var(--mist); } }
   .scan li .quiet { font-size: 0.95rem; white-space: nowrap; }
+  a.button { color: inherit; text-decoration: none; }
+  .code label { display: block; margin-bottom: 0.7rem; }
+  .code div { display: flex; gap: 0.6rem; max-width: 26rem; }
+  .code input { flex: 1; min-height: 3rem; }
+  .search { position: relative; margin-bottom: 0.9rem; }
+  .search > :global(svg) { position: absolute; left: 1rem; top: 50%; translate: 0 -50%; color: var(--soft); pointer-events: none; }
+  .search input { width: 100%; min-height: 3.4rem; padding: 0.4rem 1rem 0.4rem 3rem; font-size: 1.125rem; border: 1px solid var(--line); border-radius: var(--round); background: var(--paper); }
+  .count { margin: 0 0 0.7rem; }
+  .hits { list-style: none; margin: 0; padding: 0.4rem; }
+  .hits li { display: flex; align-items: center; gap: 0.3rem; }
+  .hits li + li { border-top: 1px solid var(--line); }
+  .hits li button { flex: 1; min-width: 0; padding-block: 0.6rem; }
+  .hit { min-width: 0; }
+  .hits li .hit .quiet { display: block; white-space: normal; line-height: 1.3; }
+  .get { background: none; padding: 0; width: 3rem; flex: none; }
   .scan-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.7rem 1.1rem 1.1rem; }
   .again { background: var(--paper); }
   .danger { color: #a3123f; }
