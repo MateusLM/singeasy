@@ -21,9 +21,10 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import history
+import shares
 from join import starts_piece
 from reader import MAX_PAGES, Page, Reader, UnreadableFile, prepare, title_of, to_musicxml
 
@@ -115,6 +116,8 @@ def refusal(request: Request) -> tuple[int, str] | None:
     link = re.fullmatch(r"/api/history/([^/]+)/pdf", request.url.path)
     if link and same(request.query_params.get("ticket", ""), ticket(link[1])):
         return None
+    if request.method == "GET" and re.fullmatch(r"/api/shared/[^/]+", request.url.path):
+        return None  # the link is the permission to hear that song
     code = plain(request.headers.get("x-singeasy-code", ""))
     if not code:
         return 401, "The library opens with the code of your choir."
@@ -310,6 +313,49 @@ def pieces(key: str, division: Division) -> dict:
 GONE = "This scan is no longer in the history."
 
 
+def small(request: Request, data: list | dict) -> Response:
+    """Pressed together, for a phone on the way to a rehearsal."""
+    body, headers = json.dumps(data, ensure_ascii=False).encode(), {"Vary": "Accept-Encoding"}
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        body, headers["Content-Encoding"] = gzip.compress(body, 6), "gzip"
+    return Response(body, media_type="application/json", headers=headers)
+
+
+class Song(BaseModel):
+    title: str = Field(max_length=300)
+    xml: str = Field(max_length=8_000_000, pattern="<score-")
+    settings: dict = {}  # tempo, names of the voices and so on
+
+
+@api.post("/shared")
+def share(song: Song) -> dict:
+    if len(json.dumps(song.settings)) > 50_000:
+        raise HTTPException(413, "This song has too many settings to share.")
+    if shutil.disk_usage(Path.home()).free < KEEP_FREE:
+        raise HTTPException(507, "The library is full. Ask the person who runs it to make room.")
+    return {"id": shares.add(song.model_dump())}
+
+
+UNSHARED = "This link doesn’t work any more. Ask for a new one."
+
+
+@api.get("/shared/{key}")
+def shared(key: str, request: Request) -> Response:
+    try:
+        return small(request, shares.get(key))
+    except KeyError:
+        raise HTTPException(404, UNSHARED) from None
+
+
+@api.delete("/shared/{key}")
+def unshare(key: str) -> dict:
+    try:
+        shares.remove(key)
+    except KeyError:
+        raise HTTPException(404, UNSHARED) from None
+    return {}
+
+
 @api.get("/history")
 def past(request: Request) -> Response:
     """The library. Everybody adds to it; only the owner takes away."""
@@ -318,10 +364,7 @@ def past(request: Request) -> Response:
         {**{k: v for k, v in s.items() if k != "digest"}, "pdf": f"/api/history/{s['id']}/pdf?ticket={ticket(s['id'])}", "deletable": owner}
         for s in history.listing()
     ]
-    body, headers = json.dumps(found, ensure_ascii=False).encode(), {"Vary": "Accept-Encoding"}
-    if "gzip" in request.headers.get("accept-encoding", ""):  # all the words of all the songs, on a phone
-        body, headers["Content-Encoding"] = gzip.compress(body, 6), "gzip"
-    return Response(body, media_type="application/json", headers=headers)
+    return small(request, found)
 
 
 @api.get("/history/{key}/pdf")

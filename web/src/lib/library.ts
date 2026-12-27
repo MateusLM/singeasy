@@ -33,6 +33,7 @@ export interface Piece {
   repeats: boolean
   scale: number
   source?: string // where it is in the reader's history
+  shared?: string // the link it was shared with, or came by
   tune?: number[] // how it begins, for its picture in the list
 }
 
@@ -260,4 +261,37 @@ export async function again(p: Piece): Promise<Partial<Piece>> {
   const there = await whereabouts(p, await history())
   if (!there) throw new Error('This piece isn’t in the shared library any more. Scan its pages again.')
   return fetched(there)
+}
+
+// ---- One song for anybody, with a link that ends in #song=...
+/** What goes along with the notes. Whose voice is mine, and how loud, is everyone's own business. */
+const SETTINGS = ['staves', 'names', 'tempo', 'transpose', 'sound', 'instruments', 'hideWords', 'fermatas', 'repeats'] as const
+
+export async function shareSong(p: Piece): Promise<string> {
+  const settings = Object.fromEntries(SETTINGS.filter((k) => p[k] !== undefined).map((k) => [k, p[k]]))
+  const body = JSON.stringify({ title: p.title.slice(0, 300), xml: p.xml, settings })
+  return (await (await call('/api/shared', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })).json()).id
+}
+export const songLink = (id: string) => `${location.origin}${location.pathname}#song=${id}`
+export const stopSharing = (id: string) =>
+  call(`/api/shared/${id}`, { method: 'DELETE' }).catch((e) => {
+    if (!(e instanceof Gone)) throw e // it had stopped already
+  })
+export const sharedSong = () => /^#song=([\w-]+)$/.exec(location.hash)?.[1] ?? null
+
+/** Puts a shared song on this device, once, and tells which piece it is. */
+export async function openShared(id: string): Promise<string> {
+  const known = (await listPieces()).find((p) => p.shared === id)
+  if (known) return known.id
+  let song: { title: string; xml: string; settings: Partial<Piece> }
+  try {
+    song = await (await call(`/api/shared/${id}`)).json()
+  } catch (e) {
+    throw e instanceof Gone ? new Error('This link doesn’t work any more. Ask for a new one.') : e
+  }
+  const piece = newPiece(song.title, song.xml)
+  for (const k of SETTINGS) if (song.settings[k] !== undefined) Object.assign(piece, { [k]: song.settings[k] })
+  piece.shared = id
+  await savePiece(piece)
+  return piece.id
 }

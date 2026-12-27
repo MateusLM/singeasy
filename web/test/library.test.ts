@@ -11,7 +11,7 @@ vi.mock('idb-keyval', () => {
     entries: async (s: string) => [...of(s)],
   }
 })
-import { Known, Locked, again, history, listPieces, loadPiece, look, newPiece, refresh, savePages, savePiece, takeInvitation, version, wait, type Past } from '../src/lib/library'
+import { Known, Locked, again, history, listPieces, loadPiece, look, newPiece, openShared, refresh, savePages, savePiece, shareSong, takeInvitation, version, wait, type Past, type Piece } from '../src/lib/library'
 
 const OLD = '<score><chord /></score>'
 const NEW = '<score><chord /><better /></score>'
@@ -86,4 +86,23 @@ it('tells a closed library and a known score from other trouble', async () => {
   const e = await wait('x', () => {}, new AbortController().signal).catch((e) => e)
   expect(e).toBeInstanceOf(Known)
   expect(e.scan).toBe('abc')
+})
+
+it('shares a song with its settings but not whose voice it is, and opens it once', async () => {
+  const mine: Piece = { ...newPiece('Santo', NEW), tempo: 70, names: { '0:1': 'Cantus' }, mine: '0:1', volumes: { a: 0.2 }, source: 'x/0' }
+  let sent: any, asked = 0
+  vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+    if (init.method === 'POST') sent = JSON.parse(init.body as string)
+    else asked++
+    return new Response(JSON.stringify(init.method === 'POST' ? { id: 'abc' } : { ...sent, settings: { ...sent.settings, id: 'evil', mine: 'z' } }))
+  })
+  expect(await shareSong(mine)).toBe('abc')
+  const id = await openShared('abc')
+  const got = (await loadPiece(id))!
+  expect(got).toMatchObject({ title: 'Santo', xml: NEW, tempo: 70, names: { '0:1': 'Cantus' }, mine: null, volumes: {}, shared: 'abc', id })
+  expect(got.source).toBeUndefined()
+  expect(await openShared('abc')).toBe(id)
+  expect(asked).toBe(1)
+  vi.stubGlobal('fetch', async () => new Response('{"detail":"gone"}', { status: 404 }))
+  await expect(openShared('def')).rejects.toThrow('Ask for a new one')
 })

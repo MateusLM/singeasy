@@ -3,7 +3,7 @@
   import { fade, fly } from 'svelte/transition'
   import { cubicOut } from 'svelte/easing'
   import Icon from './Icon.svelte'
-  import { again, deletePiece, loadPages, savePiece, untouched, type Balance, type Piece } from './lib/library'
+  import { Locked, again, deletePiece, loadPages, savePiece, shareSong, songLink, stopSharing, untouched, type Balance, type Piece } from './lib/library'
   import { engrave, toMidi } from './lib/engrave'
   import { Player, type Choir } from './lib/player'
   import { Microphone, distance } from './lib/pitch'
@@ -66,6 +66,55 @@
   let loop = $state<{ from: number; to: number } | null>(null) // bar indexes, both included
   // What the strip above the controls is about.
   let strip = $state<'' | 'listen' | 'repeat' | 'sing'>('')
+  // ---- Sharing this song with a link ---------------------------------------------------------
+  let sharing = $state(false)
+  let link = $state('')
+  let busy = $state(false)
+  let copied = $state(false)
+  let refused = $state('')
+  const canSend = typeof navigator.share === 'function'
+  async function makeLink() {
+    busy = true
+    refused = ''
+    try {
+      const id = await shareSong($state.snapshot(piece) as Piece)
+      piece.shared = id
+      link = songLink(id)
+    } catch (e) {
+      refused = e instanceof Locked ? 'Only the choir can share songs. Go back to your pieces and enter the choir code under Shared library.' : (e as Error).message
+    }
+    busy = false
+  }
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(link)
+      copied = true
+      setTimeout(() => (copied = false), 2500)
+    } catch {
+      refused = 'This browser doesn’t let the page copy. Hold the link to copy it.'
+    }
+  }
+  // Closing the phone's own menu without choosing anybody is no error.
+  const sendLink = () => navigator.share({ title: piece.title, text: `${piece.title}, on Singeasy`, url: link }).catch(() => {})
+  async function endLink() {
+    if (!piece.shared) return
+    busy = true
+    refused = ''
+    try {
+      await stopSharing(piece.shared)
+      piece.shared = undefined
+      link = ''
+    } catch (e) {
+      refused = (e as Error).message
+    }
+    busy = false
+  }
+  function openSharing() {
+    link = refused = ''
+    copied = looks = sheet = false
+    sharing = true
+  }
+
   let looks = $state(false) // the sheet about how the score is shown
   let speed = $state(1)
 
@@ -699,6 +748,7 @@
     {#if fixing || view === 'pages'}
       <button aria-pressed="true" onclick={() => { fixing = false; selected = null; view = 'score' }}><Icon name="check" />Done</button>
     {:else}
+      <button class="only" aria-label="Share this song" aria-expanded={sharing} onclick={openSharing}><Icon name="share" /></button>
       <button aria-expanded={looks} onclick={() => { looks = !looks; sheet = false }}><Icon name="eye" />View</button>
     {/if}
   </header>
@@ -870,6 +920,28 @@
       </div>
     </aside>
   {/if}
+  {#if sharing}
+    <button class="shade" aria-label="Close" tabindex="-1" onclick={() => (sharing = false)} transition:fade={{ duration: calm() ? 0 : 160 }}></button>
+    <aside aria-label="Share" in:fly={{ y: calm() ? 0 : 280, duration: calm() ? 0 : 260, easing: cubicOut }} out:fade={{ duration: calm() ? 0 : 120 }}>
+      <div class="line">
+        <h2>Share this song</h2>
+        <button onclick={() => (sharing = false)}>Close</button>
+      </div>
+      {#if refused}<p class="error" role="alert">{refused}</p>{/if}
+      {#if link}
+        <p>Anyone who opens this link can hear the song and see its notes:</p>
+        <input class="link-text" type="text" readonly aria-label="Link to this song" value={link} onfocus={(e) => e.currentTarget.select()} />
+        <div class="files">
+          {#if canSend}<button class="main" onclick={sendLink}><Icon name="share" />Send</button>{/if}
+          <button class={{ main: !canSend }} onclick={copyLink}><Icon name={copied ? 'check' : 'file'} />{copied ? 'Copied' : 'Copy the link'}</button>
+          <button class="danger" onclick={endLink} disabled={busy}>Stop sharing</button>
+        </div>
+      {:else}
+        <p>Makes a link for this song alone. Whoever has it can listen without the choir’s code. They won’t get the PDF or anything else in the library.</p>
+        <div class="files"><button class="main" onclick={makeLink} disabled={busy}>{busy ? 'Making the link' : 'Make the link'}</button></div>
+      {/if}
+    </aside>
+  {/if}
   {#if sheet && !fixing}
     <button class="shade" aria-label="Close" tabindex="-1" onclick={() => (sheet = false)} transition:fade={{ duration: calm() ? 0 : 160 }}></button>
     <aside aria-label="More" in:fly={{ y: calm() ? 0 : 280, duration: calm() ? 0 : 260, easing: cubicOut }} out:fade={{ duration: calm() ? 0 : 120 }}>
@@ -953,6 +1025,8 @@
   header h1 { flex: 1; min-width: 0; margin: 0; font: 500 1.3rem/1.15 var(--serif); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
   header button, header button:hover:not(:disabled) { background: var(--indigo); padding-inline: 0.8rem; gap: 0.4rem; }
   header button[aria-pressed='true'], header button[aria-pressed='true']:hover { background: var(--paper); color: var(--night); }
+  header .only, header .only:hover:not(:disabled) { padding: 0; width: 3rem; flex: none; }
+  .link-text { width: 100%; margin: 0.4rem 0 0.8rem; }
   header .back, header .back:hover:not(:disabled) { background: none; padding: 0; width: 2.75rem; flex: none; }
   .error { margin: 0 0.6rem 0.5rem; }
   .scroller { flex: 1; overflow-y: auto; overscroll-behavior: contain; position: relative; background: var(--paper); border-radius: 1.1rem; }

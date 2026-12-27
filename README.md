@@ -11,6 +11,8 @@ your own voice louder, on its own, or left out so that you can sing it.
 **Shared library:** every score that somebody reads is there for the whole choir, to play or to download as a PDF. Search it by
 title, composer, or any words that are sung or printed on the pages; accents and capitals don't matter.
 
+**One song for anybody:** Share makes a link to a single song. Whoever has it can listen without the choir's code, and gets nothing else.
+
 ## Run it
 
     ./start.sh               # this computer and phones on the same Wi-Fi
@@ -27,6 +29,7 @@ It needs [uv](https://docs.astral.sh/uv/) and Node 22. The first start downloads
 | `server/handwriting.py` | Pages written by hand: reads each staff five times, takes what most readings agree on, and finds the clefs, key and beats from the whole page. |
 | `server/app.py` | Uploads, progress and results; also serves the website. The files sent are deleted after an hour at most; the pages and the PDF stay in the library. |
 | `server/history.py` | The shared library: what was scanned, as plain files in `~/.local/share/singeasy/history` (or `SINGEASY_HISTORY`), for all devices. |
+| `server/shares.py` | The songs shared with a link, in `shared` beside the history. |
 | `web/src/lib/search.ts` | Searches the library, in the browser. |
 | `web/src/lib/score.ts` | The music: which voice sings what, repeats, ties, fermatas, bars that don't add up, corrections. |
 | `web/src/lib/player.ts` | Plays it in the browser with recordings of single singers, a choir and instruments. |

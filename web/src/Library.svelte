@@ -10,7 +10,7 @@
   import Tune from './Tune.svelte'
   import Voices from './Voices.svelte'
 
-  let { open }: { open: (id: string) => void } = $props()
+  let { open, trouble = '' }: { open: (id: string) => void; trouble?: string } = $props()
 
   let pieces = $state.raw<Piece[]>([])
   let loaded = $state(false)
@@ -302,7 +302,7 @@
     </div>
   </header>
 
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error || trouble}<p class="error" role="alert">{error || trouble}</p>{/if}
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
 
   <section class="add" aria-label="Add a score">
