@@ -3,7 +3,7 @@
   import { fade, fly } from 'svelte/transition'
   import { cubicOut } from 'svelte/easing'
   import Icon from './Icon.svelte'
-  import { Locked, again, deletePiece, loadPages, savePiece, shareSong, songLink, stopSharing, untouched, type Balance, type Piece } from './lib/library'
+  import { Locked, again, chosenOf, deletePiece, loadPages, savePiece, shareSong, songLink, stopSharing, untouched, volumeOf, type Balance, type Piece } from './lib/library'
   import { engrave, toMidi } from './lib/engrave'
   import { Player, type Choir } from './lib/player'
   import { Microphone, distance } from './lib/pitch'
@@ -18,6 +18,7 @@
   const PIANO = '#5a647b'
   const LENGTHS: [number, string][] = [[4, 'Whole'], [2, 'Half'], [1, 'Quarter'], [0.5, 'Eighth'], [0.25, 'Sixteenth']]
   const BALANCES: [Balance, string][] = [['all', 'Everyone'], ['louder', 'Mine louder'], ['only', 'Only mine'], ['without', 'Without mine']]
+  const SEVERAL: Partial<Record<Balance, string>> = { louder: 'These louder', only: 'Only these', without: 'Without these' }
 
   let piece = $state(untrack(() => structuredClone(saved)))
   let doc = $state.raw(untrack(() => parseXml(saved.xml)))
@@ -37,10 +38,12 @@
     let i = 0
     return new Map(tracks.map((t) => [t.id, t.kind === 'voice' ? COLOURS[i++ % COLOURS.length] : PIANO]))
   })
-  const mine = $derived(tracks.find((t) => t.id === piece.mine) ?? null)
+  const ours = $derived(tracks.filter((t) => chosenOf(piece).includes(t.id))) // the chosen voices, one or more
+  const mine = $derived(ours[0] ?? null)
+  const heard = $derived({ volumes: piece.volumes, adjusted: piece.adjusted, balance: piece.balance, chosen: ours.map((t) => t.id) })
 
   // The choir one likes is the same for every piece.
-  const CHOIRS: [Choir, string][] = [['quartet', 'Four singers, one for each voice'], ['full', 'Full choir'], ['soft', 'Soft choir, on “ooh”']]
+  const CHOIRS: [Choir, string][] = [['quartet', 'Four singers, one for each voice'], ['full', 'Full choir']]
   const LIKED = 'singeasy-voices'
   const liked = localStorage.getItem(LIKED)
   let choir = $state<Choir>(CHOIRS.find(([id]) => id === liked)?.[0] ?? 'quartet')
@@ -150,16 +153,24 @@
     untrack(() => player.playing && player.seek(player.position()))
   })
   $effect(() => {
-    for (const t of tracks) {
-      let v = piece.volumes[t.id] ?? 1
-      if (mine) {
-        if (piece.balance === 'louder' && t !== mine) v *= 0.3
-        if (piece.balance === 'only' && t !== mine) v = 0
-        if (piece.balance === 'without' && t === mine) v = 0
-      }
-      player.setVolume(t.id, v)
-    }
+    for (const t of tracks) player.setVolume(t.id, volumeOf(heard, t.id))
   })
+  function setVolume(track: string, volume: number) {
+    if (!mine || piece.balance === 'all') piece.volumes[track] = volume
+    else piece.adjusted = { ...piece.adjusted, [track]: volume }
+  }
+  /** Another voice or another balance sets the volumes anew. */
+  function listenTo(balance: Balance) {
+    piece.adjusted = undefined
+    piece.balance = balance
+  }
+  function choose(track: string) {
+    const now = ours.map((t) => t.id)
+    const next = now.includes(track) ? now.filter((id) => id !== track) : [...now, track]
+    piece.adjusted = undefined
+    piece.chosen = next
+    piece.mine = next[0] ?? null
+  }
   $effect(() => {
     player.climb = !!piece.climb
     player.pass = 0
@@ -214,7 +225,7 @@
   function giveNotes() {
     const from = bar?.start ?? 0
     const voices = tracks.filter((t) => t.kind === 'voice')
-    const firsts = (mine && piece.balance === 'only' ? [mine] : voices.length ? voices : tracks).flatMap((t) => {
+    const firsts = (mine && piece.balance === 'only' ? ours : voices.length ? voices : tracks).flatMap((t) => {
       const n = performance.notes.find((x) => x.track === t.id && x.start >= from - 1e-3)
       return n ? [{ midi: n.midi, track: t.id }] : []
     })
@@ -229,7 +240,7 @@
   let width = $state(0)
   let drawn = $state(0)
   let cursor = $state<{ x: number; top: number; height: number } | null>(null)
-  let strokes = $state<{ d: string; width: number }[]>([])
+  let strokes = $state<{ d: string; width: number; colour: string }[]>([])
   let marks = $state<{ x: number; y: number; w: number; h: number; index: number }[]>([])
 
   interface Box { x: number; y: number; w: number; h: number; system: number; staff?: number }
@@ -241,7 +252,7 @@
   /** The parts that are drawn; null for all of them. */
   const shown = $derived.by(() => {
     const part = (id: string) => Number(id.split(':')[0])
-    const wanted = piece.show === 'mine' && mine ? [mine] : piece.show === 'choir' ? tracks.filter((t) => t.kind === 'voice') : tracks
+    const wanted = piece.show === 'mine' && mine ? ours : piece.show === 'choir' ? tracks.filter((t) => t.kind === 'voice') : tracks
     const parts = new Set(wanted.map((t) => part(t.id)))
     return parts.size && parts.size < new Set(tracks.map((t) => part(t.id))).size ? parts : null
   })
@@ -315,17 +326,17 @@
     for (const l of columns.values()) l.sort((a, b) => a.onset - b.onset)
   }
 
-  // The chosen voice is marked the way singers do it: with a highlighter, along the line.
+  // Every chosen voice is marked the way singers do it: with a highlighter, along the line.
   $effect(() => {
     drawn
-    const id = mine?.id
     const out: typeof strokes = []
-    if (id) {
+    for (const { id } of ours) {
+      const colour = colours.get(id)!
       let points: { x: number; y: number }[] = []
       let [system, size] = [-1, 10]
       const flush = () => {
         if (points.length === 1) points.push({ x: points[0].x + 0.1, y: points[0].y })
-        if (points.length) out.push({ d: 'M' + points.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join('L'), width: size * 1.9 })
+        if (points.length) out.push({ d: 'M' + points.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join('L'), width: size * 1.9, colour })
         points = []
       }
       const own = score.notes.filter((n) => !n.grace && who.get(n.id)?.includes(id)).sort((a, b) => a.measure - b.measure || a.onset - b.onset)
@@ -354,14 +365,22 @@
   const labels = $derived(
     after(drawn, () => {
       if (!mine || !piece.noteNames || piece.noteNames === 'none') return []
-      const own = score.notes.filter((n) => n.midi !== null && !n.grace && !n.tieStop && who.get(n.id)?.includes(mine.id))
-      const taken = new Set<string>()
-      return own.flatMap((n) => {
-        const b = heads.get(n.id)
-        const at = `${n.measure}|${n.onset.toFixed(3)}`
-        if (!b || taken.has(at)) return []
-        taken.add(at)
-        return [{ x: b.x + b.w / 2, y: Math.min((b.staff ?? b.y) - 7, b.y - b.h * 0.7), text: nameOf(n.el, naming, piece.transpose), size: Math.max(12, Math.min(17, b.h * 1.55)) }]
+      const staff = (id: string) => id.split(':').slice(0, 2).join(':')
+      return ours.flatMap((t, i) => {
+        const own = score.notes.filter((n) => n.midi !== null && !n.grace && !n.tieStop && who.get(n.id)?.includes(t.id))
+        const taken = new Set<string>()
+        const colour = colours.get(t.id)!
+        // Two chosen voices on one staff: the lower one has its names below.
+        const below = ours.slice(0, i).some((o) => staff(o.id) === staff(t.id))
+        return own.flatMap((n) => {
+          const b = heads.get(n.id)
+          const at = `${n.measure}|${n.onset.toFixed(3)}`
+          if (!b || taken.has(at)) return []
+          taken.add(at)
+          const size = Math.max(12, Math.min(17, b.h * 1.55))
+          const y = below ? Math.max((b.staff ?? b.y) + 4 * b.h, b.y + b.h) + size : Math.min((b.staff ?? b.y) - 7, b.y - b.h * 0.7)
+          return [{ x: b.x + b.w / 2, y, text: nameOf(n.el, naming, piece.transpose), size, colour }]
+        })
       })
     }),
   )
@@ -514,7 +533,12 @@
     lastHeard = now
     const heard = microphone.hear()
     // What one hears of oneself is a moment old: compare it with the note of that moment.
-    const target = (q: number) => performance.notes.find((n) => n.track === mine!.id && n.start <= q && n.start + n.dur > q)
+    // With several voices chosen, it is the one that is nearest to what is sung.
+    const target = (q: number) => {
+      const now = performance.notes.filter((n) => ours.some((t) => t.id === n.track) && n.start <= q && n.start + n.dur > q)
+      const off = (n: (typeof now)[number]) => (heard ? Math.abs(distance(heard.midi, n.midi + piece.transpose)) : 0)
+      return now.length ? now.reduce((a, n) => (off(n) < off(a) ? n : a)) : undefined
+    }
     const note = playing ? target(position - 0.12) : target(position + 2e-3)
     const name = note ? nameOf(byId.get(note.ids[0])!.el, naming, piece.transpose, naming === 'letters') : ''
     if (!heard || !note) return void (voice = { off: null, note: name })
@@ -767,13 +791,13 @@
       <div class="paper" bind:this={paper} bind:clientWidth={width} onclick={tap}>
         <svg class="under" aria-hidden="true">
           {#each bands as b}<rect class="band" x={b.x} y={b.top} width={b.right - b.x} height={b.bottom - b.top} rx="8" />{/each}
-          {#each strokes as s}<path d={s.d} stroke-width={s.width} />{/each}
+          {#each strokes as s}<path d={s.d} stroke-width={s.width} style:--mine={s.colour} />{/each}
           {#if fixing}{#each marks as m}<rect class="doubt" x={m.x} y={m.y - 8} width={m.w} height={m.h + 16} />{/each}{/if}
           {#if selection}<rect class="selected" x={selection.x - 6} y={selection.y - 6} width={selection.w + 12} height={selection.h + 12} />{/if}
         </svg>
         <div class="ink" bind:this={ink}></div>
         <svg class="over" aria-hidden="true">
-          {#each labels as l}<text x={l.x} y={l.y} font-size={l.size}>{l.text}</text>{/each}
+          {#each labels as l}<text x={l.x} y={l.y} font-size={l.size} style:--mine={l.colour}>{l.text}</text>{/each}
           {#each trail as t}<circle class={{ dot: true, good: t.good }} cx={t.x} cy={t.y} r="2.6" />{/each}
           {#each rings as c}<circle class="ring" cx={c.x} cy={c.y} r={c.r} stroke={c.colour} />{/each}
         </svg>
@@ -854,14 +878,14 @@
           {/if}
         </div>
       {/if}
-      <div class="voices" role="group" aria-label="My voice">
+      <div class="voices" role="group" aria-label="My voice, or several">
         {#each tracks as t (t.id)}
-          <button style:--voice={colours.get(t.id)} aria-pressed={mine?.id === t.id} onclick={() => (piece.mine = mine?.id === t.id ? null : t.id)}>{t.name}</button>
+          <button style:--voice={colours.get(t.id)} aria-pressed={ours.includes(t)} onclick={() => choose(t.id)}>{t.name}</button>
         {/each}
       </div>
       {#if mine}
         <div class="balance" role="group" aria-label="What to hear">
-          {#each BALANCES as [id, label]}<button aria-pressed={piece.balance === id} onclick={() => (piece.balance = id)}>{label}</button>{/each}
+          {#each BALANCES as [id, label]}<button aria-pressed={piece.balance === id} onclick={() => listenTo(id)}>{(ours.length > 1 && SEVERAL[id]) || label}</button>{/each}
         </div>
       {/if}
       <div class="along">
@@ -893,7 +917,7 @@
       </div>
       <span class="caption" id="show">Show</span>
       <div class="choice" role="group" aria-labelledby="show">
-        {#each [['all', 'Everything'], ['choir', 'The choir'], ['mine', 'Only my line']] as const as [id, label]}
+        {#each [['all', 'Everything'], ['choir', 'The choir'], ['mine', ours.length > 1 ? 'Only my lines' : 'Only my line']] as const as [id, label]}
           {#if id !== 'choir' || tracks.some((t) => t.kind === 'instrument')}
             <button aria-pressed={(piece.show ?? 'all') === id} disabled={id === 'mine' && !mine} onclick={() => (piece.show = id)}>{label}</button>
           {/if}
@@ -989,7 +1013,7 @@
       <h3>Volume</h3>
       {#each tracks as t (t.id)}
         <label class="volume"><span>{t.name}</span>
-          <input type="range" min="0" max="1.5" step="0.05" style:accent-color={colours.get(t.id)} value={piece.volumes[t.id] ?? 1} oninput={(e) => (piece.volumes[t.id] = Number(e.currentTarget.value))} />
+          <input type="range" min="0" max="1.5" step="0.05" style:accent-color={colours.get(t.id)} value={volumeOf(heard, t.id)} oninput={(e) => setVolume(t.id, Number(e.currentTarget.value))} />
         </label>
       {/each}
 

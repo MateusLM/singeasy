@@ -11,7 +11,7 @@ vi.mock('idb-keyval', () => {
     entries: async (s: string) => [...of(s)],
   }
 })
-import { Known, Locked, again, history, listPieces, loadPiece, look, newPiece, openShared, refresh, savePages, savePiece, shareSong, takeInvitation, version, wait, type Past, type Piece } from '../src/lib/library'
+import { Known, Locked, again, history, listPieces, loadPiece, look, newPiece, openShared, refresh, savePages, savePiece, shareSong, takeInvitation, version, chosenOf, volumeOf, wait, type Past, type Piece } from '../src/lib/library'
 
 const OLD = '<score><chord /></score>'
 const NEW = '<score><chord /><better /></score>'
@@ -105,4 +105,32 @@ it('shares a song with its settings but not whose voice it is, and opens it once
   expect(asked).toBe(1)
   vi.stubGlobal('fetch', async () => new Response('{"detail":"gone"}', { status: 404 }))
   await expect(openShared('def')).rejects.toThrow('Ask for a new one')
+})
+
+it('sets the volumes by the balance, until one is moved by hand', () => {
+  const p = { volumes: { b: 0.5 } as Record<string, number>, balance: 'louder' as Piece['balance'], chosen: ['a'], adjusted: undefined as Record<string, number> | undefined }
+  const all = () => ['a', 'b', 'c'].map((t) => Math.round(volumeOf(p, t) * 100) / 100)
+  expect(all()).toEqual([1.25, 0.15, 0.3])
+  p.adjusted = { b: 0.8 }
+  expect(all()).toEqual([1.25, 0.8, 0.3])
+  p.adjusted = undefined
+  p.balance = 'only'
+  expect(all()).toEqual([1, 0, 0])
+  p.balance = 'without'
+  expect(all()).toEqual([0, 0.5, 1])
+  p.balance = 'all'
+  expect(all()).toEqual([1, 0.5, 1])
+  p.balance = 'louder'
+  p.chosen = ['a', 'b']
+  expect(all()).toEqual([1.25, 0.63, 0.3])
+  p.balance = 'only'
+  expect(all()).toEqual([1, 0.5, 0])
+  p.chosen = []
+  expect(all()).toEqual([1, 0.5, 1])
+})
+
+it('knows the voice chosen in earlier versions', () => {
+  expect(chosenOf({ mine: 'a' })).toEqual(['a'])
+  expect(chosenOf({ mine: 'a', chosen: ['a', 'b'] })).toEqual(['a', 'b'])
+  expect(chosenOf({ mine: null })).toEqual([])
 })

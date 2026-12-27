@@ -4,6 +4,7 @@ Singing is easy once you can hear your part. Photograph a choir score, or open a
 your own voice louder, on its own, or left out so that you can sing it.
 
 - **Listen:** tap a note to hear it, anywhere else to hear the chord, and go on chord by chord.
+- **Voices:** choose one or more, and hear them louder, alone or left out. The volumes follow.
 - **Repeat:** mark bars on the score itself, starting slowly and getting faster each time.
 - **View:** only your own line, with the names of the notes (C D E or Dó Ré Mi).
 - **Sing:** the microphone shows whether you are in tune, and which bars to repeat. Nothing is recorded or sent.
@@ -62,6 +63,8 @@ the reader and send a new link.
 
     npm --prefix web test && npm --prefix web run check
     cd server && .venv/bin/python -m pytest
+    uv run --with pytest,numpy,pedalboard,pyworld,scipy,soundfile,"setuptools<81" --python 3.12 --no-project pytest tools/tests
+    uvx ruff check && uvx ruff format --check
 
 ## Not read yet
 

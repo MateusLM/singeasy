@@ -15,9 +15,11 @@ export interface Piece {
   emptyPages: number[]
   staves: Staff[] | null
   names: Record<string, string>
-  mine: string | null
+  mine: string | null // the first of the chosen voices, and the only one in earlier versions
+  chosen?: string[]
   balance: Balance
-  volumes: Record<string, number>
+  volumes: Record<string, number> // when everyone is heard
+  adjusted?: Record<string, number> // moved by hand since this balance was chosen
   tempo: number | null // quarters a minute
   transpose: number
   sound: 'choir' | 'strings' | 'piano'
@@ -35,6 +37,18 @@ export interface Piece {
   source?: string // where it is in the reader's history
   shared?: string // the link it was shared with, or came by
   tune?: number[] // how it begins, for its picture in the list
+}
+
+export const chosenOf = (p: Pick<Piece, 'mine' | 'chosen'>): string[] => p.chosen ?? (p.mine ? [p.mine] : [])
+
+/** How loud a voice is now: what the balance makes of it, unless it was moved by hand since. The sliders show the same. */
+export function volumeOf(p: Pick<Piece, 'volumes' | 'adjusted' | 'balance'> & { chosen: string[] }, track: string): number {
+  const own = p.volumes[track] ?? 1
+  if (!p.chosen.length || p.balance === 'all') return own
+  if (p.adjusted?.[track] !== undefined) return p.adjusted[track]
+  const isMine = p.chosen.includes(track)
+  if (p.balance === 'louder') return isMine ? Math.min(1.5, own * 1.25) : own * 0.3
+  return isMine === (p.balance === 'only') ? own : 0
 }
 
 const pieces = createStore('singeasy-pieces', 'pieces')

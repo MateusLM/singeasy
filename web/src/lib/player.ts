@@ -22,10 +22,10 @@ interface Character {
 const SOUNDS: Record<SoundName, Character> = {
   women: { gain: 1.25, attack: 0.07, release: 0.32, echo: 0.5, sung: true },
   men: { gain: 1.25, attack: 0.07, release: 0.32, echo: 0.5, sung: true },
-  soprano: { gain: 1.85, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: -0.35 },
-  alto: { gain: 1.85, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: -0.12 },
-  tenor: { gain: 1.85, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: 0.12 },
-  bass: { gain: 2, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: 0.35 },
+  soprano: { gain: 2.1, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: -0.35 },
+  alto: { gain: 2.1, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: -0.12 },
+  tenor: { gain: 2.1, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: 0.12 },
+  bass: { gain: 2.1, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: 0.35 },
   organ: { gain: 0.42, attack: 0.03, release: 0.16, echo: 0.5 },
   pedal: { gain: 0.6, attack: 0.05, release: 0.2, echo: 0.35 },
   strings: { gain: 1.1, attack: 0.08, release: 0.25, echo: 0.4 },
@@ -34,12 +34,11 @@ const SOUNDS: Record<SoundName, Character> = {
   harpsichord: { gain: 4, attack: 0.003, release: 0.15, echo: 0.25 },
 }
 
-/** One singer for each voice, all the choir, or the choir softly on "ooh". */
-export type Choir = 'quartet' | 'full' | 'soft'
-const CHOIRS: Record<Choir, { gain: number; slow: number; second: number; echo: number }> = {
-  full: { gain: 1, slow: 1, second: 0.5, echo: 1 },
-  soft: { gain: 0.85, slow: 1.7, second: 0.45, echo: 0.9 },
-  quartet: { gain: 1, slow: 0.8, second: 0, echo: 1 },
+/** One singer for each voice, or all the choir. */
+export type Choir = 'quartet' | 'full'
+const CHOIRS: Record<Choir, { slow: number; second: number }> = {
+  full: { slow: 1, second: 0.5 },
+  quartet: { slow: 0.8, second: 0 },
 }
 
 export class Player {
@@ -86,8 +85,7 @@ export class Player {
     if (this.playing) void this.play(false)
   }
   private echoOf(track: string) {
-    const { echo, sung } = SOUNDS[this.sound(track)]
-    return sung ? echo * CHOIRS[this.choir].echo : echo
+    return SOUNDS[this.sound(track)].echo
   }
   /** Four voices and an organ aren't sung as loudly each as one alone: the more there are, the more each gives way. */
   private balance() {
@@ -306,23 +304,13 @@ export class Player {
     this.sing(sound, n.midi + this.transpose, time, seconds, n, from === n.start && joined(n.start), goes && !n.staccato)
   }
 
-  /** What the mouth does to the voice. Soft singing is darker, not only quieter, and "ooh" darker than "aah". */
-  private mouth(midi: number, velocity: number): { from: AudioNode; to: AudioNode } {
-    const ctx = this.ctx!
-    const colour = ctx.createBiquadFilter()
+  /** Soft singing is darker, not only quieter. */
+  private colour(velocity: number): BiquadFilterNode {
+    const colour = this.ctx!.createBiquadFilter()
     colour.type = 'lowpass'
     colour.Q.value = 0.3
     colour.frequency.value = 1400 + 11000 * velocity ** 2
-    if (this.choir !== 'soft') return { from: colour, to: colour }
-    // Rounded lips keep the note itself and its first overtone, and close the rest.
-    const own = 440 * 2 ** ((midi - 69) / 12)
-    colour.frequency.value = Math.max(800, own * 1.8)
-    const lips = ctx.createBiquadFilter()
-    lips.type = 'highshelf'
-    lips.frequency.value = Math.max(1300, own * 2.4)
-    lips.gain.value = -7
-    colour.connect(lips)
-    return { from: colour, to: lips }
+    return colour
   }
 
   /** A section of the choir: two groups of singers who are never quite together. */
@@ -359,9 +347,8 @@ export class Player {
           source.loop = true
           ;[source.loopStart, source.loopEnd] = sample.loop
         }
-        const { from, to } = this.mouth(midi, n.velocity)
         const gain = ctx.createGain()
-        const peak = n.velocity * level * choir.gain * (k ? choir.second : 0.8) * (0.95 + Math.random() * 0.1)
+        const peak = n.velocity * level * (k ? choir.second : 0.8) * (0.95 + Math.random() * 0.1)
         // Within a word the notes run into each other; a new syllable starts afresh; a phrase with a breath.
         const attack = Math.min(seconds * 0.5, (slur ? (alone ? 0.06 : 0.11) : comes ? 0.055 : 0.09) * choir.slow)
         const off = Math.max(start + attack, time + seconds - (goes ? 0.01 : 0.05))
@@ -378,8 +365,7 @@ export class Player {
         }
         const fade = (goes ? (alone ? 0.055 : 0.13) : release) * Math.max(1, choir.slow * 0.8)
         g.linearRampToValueAtTime(0, off + fade)
-        source.connect(from)
-        to.connect(gain)
+        source.connect(this.colour(n.velocity)).connect(gain)
         if (alone && ctx.createStereoPanner) {
           const stand = ctx.createStereoPanner()
           stand.pan.value = place
@@ -417,11 +403,8 @@ export class Player {
       gain.gain.linearRampToValueAtTime(peak, start + attack)
       gain.gain.setValueAtTime(peak, off)
       gain.gain.linearRampToValueAtTime(0, off + release)
-      if (SOUNDS[sound].sung) {
-        const { from, to } = this.mouth(midi, 1)
-        source.connect(from)
-        to.connect(gain)
-      } else source.connect(gain)
+      if (SOUNDS[sound].sung) source.connect(this.colour(1)).connect(gain)
+      else source.connect(gain)
       gain.connect(this.gain(track))
       source.start(start)
       source.stop(off + release + 0.02)

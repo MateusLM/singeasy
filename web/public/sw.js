@@ -1,5 +1,5 @@
 // Keeps the app, the fonts and the sounds on the device, so that saved pieces play without a connection.
-const CACHE = 'singeasy-3'
+const CACHE = 'singeasy-4'
 self.addEventListener('install', (e) => {
   self.skipWaiting()
   // The first visit has to be enough: the page itself was loaded before this could keep it.

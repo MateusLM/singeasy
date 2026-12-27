@@ -45,11 +45,10 @@ def loud(x: np.ndarray) -> float:
     return float(np.sqrt((x**2).mean()) + 1e-9)
 
 
-def move(x: np.ndarray, semitones: float, voice: bool) -> np.ndarray:
+def move(x: np.ndarray, semitones: float) -> np.ndarray:
     if not semitones:
         return x
-    # Keeping the formants is what makes a low alto an alto, and not a slowed down soprano.
-    y = pedalboard.time_stretch(x.T, RATE, pitch_shift_in_semitones=semitones, preserve_formants=voice, high_quality=True)
+    y = pedalboard.time_stretch(x.T, RATE, pitch_shift_in_semitones=semitones, preserve_formants=False, high_quality=True)
     return y.T.astype("float32")
 
 
@@ -117,10 +116,10 @@ def together(*stops: tuple[dict[int, np.ndarray], int, float]) -> dict[int, np.n
     out = {}
     for key in first:
         parts = []
-        for have, up, level in stops:
+        for have, _, level in stops:
             k = min(have, key=lambda k: abs(k - key))
             if abs(k - key) <= 2:
-                parts.append((move(have[k], key - k, False), level))
+                parts.append((move(have[k], key - k), level))
         n = min(len(p) for p, _ in parts)
         out[key] = sum(p[:n] / loud(p[RATE : 3 * RATE]) * level for p, level in parts)
     return out
@@ -130,9 +129,16 @@ def main(source: Path, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     stop = lambda name: named(source / name, "*.flac")  # noqa: E731
     diapason, stopped, principal, fifteenth = map(
-        stop, ("Organ_great-opendiapason8ft", "Organ_great-stoppeddiapason8ft", "Organ_great-principal4ft", "Organ_great-fifteenth2ft")
+        stop,
+        ("Organ_great-opendiapason8ft", "Organ_great-stoppeddiapason8ft", "Organ_great-principal4ft", "Organ_great-fifteenth2ft"),
     )
-    write(out, "organ", together((diapason, 0, 0.7), (stopped, 0, 0.8), (principal, 12, 0.4), (fifteenth, 24, 0.12)), 5.0, (1.6, 4.8))
+    write(
+        out,
+        "organ",
+        together((diapason, 0, 0.7), (stopped, 0, 0.8), (principal, 12, 0.4), (fifteenth, 24, 0.12)),
+        5.0,
+        (1.6, 4.8),
+    )
     bourdon = {k: v for k, v in stop("Organ_pedal-bourdon16ft").items() if k < 58}
     write(out, "pedal", together((bourdon, -12, 0.8), (diapason, 0, 0.35), (stopped, 0, 0.5)), 5.0, (1.6, 4.8))
     violins, cellos = named(source / "1st_Violins", "*-sus-*"), named(source / "Celli", "*-sus-*")
