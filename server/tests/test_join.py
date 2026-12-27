@@ -116,7 +116,9 @@ def test_a_short_score_stays_on_two_staves():
 
 def test_bars_stay_aligned_when_a_staff_has_one_too_many():
     lower = stave(100, "F", note("C3"), note("D3"), note("E3"))
-    s = score(Page([[stave(0, "G", note("C5"), note("D5")), lower]]), Page([[stave(0, "G", note("E5")), stave(100, "F", note("F3"))]]))
+    s = score(
+        Page([[stave(0, "G", note("C5"), note("D5")), lower]]), Page([[stave(0, "G", note("E5")), stave(100, "F", note("F3"))]])
+    )
     assert [len(x) for x in s.values()] == [3, 3]
     assert [x[2][0][0] for x in s.values()] == ["E5", "F3"]
 
@@ -124,7 +126,9 @@ def test_bars_stay_aligned_when_a_staff_has_one_too_many():
 def test_dividing_a_staff():
     chord = note("E4") + note("G4").replace("<note>", "<note><chord/>")
     part = ET.fromstring(f"<part><measure>{chord}</measure><measure>{note('F4')}</measure></part>")
-    steps = [[[n.findtext("pitch/step") for n in m.iter("note")] for m in divide(part, up).iter("measure")] for up in (True, False)]
+    steps = [
+        [[n.findtext("pitch/step") for n in m.iter("note")] for m in divide(part, up).iter("measure")] for up in (True, False)
+    ]
     assert steps == [[["G"], ["F"]], [["E"], ["F"]]]
 
 

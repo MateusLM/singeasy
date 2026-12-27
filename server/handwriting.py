@@ -65,7 +65,7 @@ def joined(image: np.ndarray, upper, lower) -> bool:
 
 def lines(image: np.ndarray, staffs: list) -> list[list]:
     out = [[staffs[0]]]
-    for a, b in zip(staffs, staffs[1:]):
+    for a, b in itertools.pairwise(staffs):
         if joined(image, a, b):
             out[-1].append(b)
         else:
@@ -192,7 +192,7 @@ def find_clefs(groups: list[list[list]], unit: float) -> list[list[str]]:
         chords = [sonorities([places(s[k]) for s in g], unit) for g in full for k in range(min(len(s) for s in g))]
         best = (-1.0, known)
         for clefs in itertools.product(*[(k,) if k else ("G2", "F4") for k in known]):
-            if any(x == "F4" and y == "G2" for x, y in zip(clefs, clefs[1:])):
+            if any(x == "F4" and y == "G2" for x, y in itertools.pairwise(clefs)):
                 continue  # high voices are written above low ones
             good = many = 0.0
             for c in chords:
@@ -414,7 +414,7 @@ def _fill(bar: Bar, full: float, known: list[tuple[float, float]], unit: float) 
         best = following
     if steps not in best:
         return False
-    for m, length in zip(bar.moments, best[steps][1]):
+    for m, length in zip(bar.moments, best[steps][1], strict=False):
         for s in m.symbols:
             if (own := _length(s)) is not None and (own == m.length or own < length):
                 _rename(s, re.sub(r"_\d+\.?$", f"_{NAMES[length]}", s.rhythm))
@@ -448,7 +448,7 @@ def in_step(line: list[list], full: float, unit: float, first: bool, last: bool)
         for c in column:
             if c.total() != size:
                 _fill(c, size, known, unit)
-    return [from_bars(p[0], s) for p, s in zip(parsed, staves)]  # type: ignore[index]
+    return [from_bars(p[0], s) for p, s in zip(parsed, staves, strict=False)]  # type: ignore[index]
 
 
 def with_time(symbols: list, sign, time: str) -> list:

@@ -88,7 +88,7 @@ def prepare(files: list[Path], out: Path) -> list[Path]:
 
 def _start_worker(slots) -> None:
     """Keep each worker on its own cores, so that they don't fight over them."""
-    sys.stderr = open(os.devnull, "w")  # homr describes every step; errors still reach the server
+    sys.stderr = open(os.devnull, "w")  # noqa: PTH123, SIM115 - open as long as the worker; homr describes every step; errors still reach the server
     slot = slots.get()
     if hasattr(os, "sched_setaffinity"):
         cores = sorted(os.sched_getaffinity(0))

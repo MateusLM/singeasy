@@ -1,5 +1,6 @@
 """The words that are sung: finds the syllables on the page and puts them under their notes."""
 
+import itertools
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -125,7 +126,7 @@ def syllables(words: list[Word]) -> list[Syllable]:
             left = w.left + width * part.start()
             out.append(Syllable(text, left, left + width * len(part[0]), joined=hyphen and bool(out)))
             hyphen = False
-    for a, b in zip(out, out[1:]):
+    for a, b in itertools.pairwise(out):
         # The picture reader takes a lone "so" for "SO"; inside a word that can't be, unless all is in capitals.
         if (a.joins or b.joined) and b.text[:2].upper() == b.text[:2] and re.search(r"[a-z\u00e0-\u00ff]", a.text + b.text[2:]):
             b.text = b.text.lower()
@@ -192,9 +193,8 @@ def _moments(part: ET.Element) -> list[tuple[float, list[ET.Element], bool]]:
         for _, notes in sorted(times.items()):
             places, inside = [], []
             for n in notes:
-                for c in n:
-                    if c.tag is ET.Comment and (m := re.search(r"imgpos:\s*(-?[\d.]+)", c.text or "")):
-                        places.append(float(m[1]))
+                comments = (c.text or "" for c in n if c.tag is ET.Comment)
+                places.extend(float(m[1]) for text in comments if (m := re.search(r"imgpos:\s*(-?[\d.]+)", text)))
                 voice = n.findtext("voice") or "1"
                 tied = any(t.get("type") == "stop" for t in n.iter("tie")) or any(t.get("type") == "stop" for t in n.iter("tied"))
                 inside.append(tied or voice in held)

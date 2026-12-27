@@ -1,6 +1,6 @@
 """Songs that somebody shared with a link: whoever has the link can hear that one, without the code of the choir.
 
-    <folder>/<digest>.<id>.json, with the title, the music and how it was set
+<folder>/<digest>.<id>.json, with the title, the music and how it was set
 """
 
 import hashlib
@@ -8,13 +8,20 @@ import json
 import re
 import secrets
 from pathlib import Path
+from typing import Any, TypedDict
 
 import history
 
 HOME = history.HOME.parent / "shared"
 
 
-def add(song: dict) -> str:
+class Shared(TypedDict):
+    title: str
+    xml: str
+    settings: dict[str, Any]  # tempo, names of the voices and so on
+
+
+def add(song: Shared) -> str:
     """The id of the link. It can't be guessed; the same song keeps the one it has."""
     text = json.dumps(song, ensure_ascii=False, sort_keys=True)
     digest = hashlib.sha256(text.encode()).hexdigest()[:24]
@@ -36,7 +43,7 @@ def _find(key: str) -> Path:
     raise KeyError(key)
 
 
-def get(key: str) -> dict:
+def get(key: str) -> Shared:
     return json.loads(_find(key).read_text(encoding="utf-8"))
 
 

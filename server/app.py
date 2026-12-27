@@ -11,10 +11,12 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, UploadFile
@@ -25,6 +27,7 @@ from pydantic import BaseModel, Field
 
 import history
 import shares
+from guesses import Guesses
 from join import starts_piece
 from reader import MAX_PAGES, Page, Reader, UnreadableFile, prepare, title_of, to_musicxml
 
@@ -34,12 +37,17 @@ KEEP_SECONDS = 60 * 60
 REST_SECONDS = 5 * 60  # the reading models take gigabytes: let go of them when nobody is scanning
 KEEP_FREE = 5 * 1024**3  # bytes of this disk that scans never take
 MAX_WAITING = 20
+TOO_BIG = "These files are too big. Send at most 60 MB at a time."
+GONE = "This scan is no longer in the history."
+UNSHARED = "This link doesn’t work any more. Ask for a new one."
 # The Tailscale account of the owner, and the code everybody else gets in with. Without either, whoever reaches it may use it.
 OWNER = os.environ.get("SINGEASY_OWNER", "")
 CODE = os.environ.get("SINGEASY_CODE", "")
-WRONG_CODES, WRONG_SECONDS = 20, 10 * 60  # so many from one address, in so much time
 # Pages on other addresses that may use this reader, as in https://someone.github.io
 SITES = os.environ.get("SINGEASY_SITES", "").split()
+
+
+State = Literal["waiting", "reading", "done", "failed", "known"]  # known: read before, for somebody else
 
 
 @dataclass
@@ -50,7 +58,7 @@ class Scan:
     digest: str = ""
     original: Path | None = None  # the PDF, when it was one
     known: str = ""  # the scan in the history with these same files
-    state: str = "waiting"  # waiting, reading, done, failed, known
+    state: State = "waiting"
     pages: int = 0
     done: int = 0
     found: list[Page | None] = field(default_factory=list)
@@ -93,7 +101,7 @@ def plain(code: str) -> str:
     return re.sub(r"[\W_]", "", code).lower()
 
 
-wrong: dict[str, list[float]] = {}  # when an address sent wrong codes
+guesses = Guesses(most=20, seconds=10 * 60)
 
 # A download is a plain link, which can't carry the code: it carries a ticket for that one PDF instead.
 SECRET = secrets.token_bytes(32)
@@ -123,14 +131,10 @@ def refusal(request: Request) -> tuple[int, str] | None:
         return 401, "The library opens with the code of your choir."
     # Tailscale's proxy writes the address; what a visitor wrote there is dropped.
     address = request.headers.get("x-forwarded-for", "") or (request.client.host if request.client else "")
-    now = time.time()
-    for a in [a for a, times in wrong.items() if now - times[-1] > WRONG_SECONDS]:
-        wrong.pop(a, None)
-    recent = [t for t in wrong.get(address, []) if now - t < WRONG_SECONDS]
-    if len(recent) >= WRONG_CODES:
+    if guesses.too_many(address):
         return 429, "Too many wrong codes. Wait ten minutes and try again."
     if not same(code, plain(CODE)):
-        wrong[address] = [*recent, now]
+        guesses.add(address)
         return 401, "That code isn’t right. Check it and try again."
     return None
 
@@ -140,7 +144,7 @@ api = APIRouter(prefix="/api")
 
 
 @app.middleware("http")
-async def door(request: Request, call_next):
+async def door(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
     """Before anything else, so that a stranger's files are never even received."""
     if request.url.path.startswith("/api"):
         if no := refusal(request):
@@ -154,7 +158,6 @@ async def door(request: Request, call_next):
     return await call_next(request)
 
 
-TOO_BIG = "These files are too big. Send at most 60 MB at a time."
 if SITES:
     app.add_middleware(
         CORSMiddleware, allow_origins=SITES, allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type", "X-Singeasy-Code"],
@@ -182,7 +185,7 @@ def known_title(scan: Scan, page: int) -> str:
     return corrected["title"] if corrected else ""
 
 
-def keep(scan: Scan, starts: list[int], titles: list[str]) -> list[dict]:
+def keep(scan: Scan, starts: list[int], titles: list[str]) -> list[history.Reading]:
     """Divides the pages into pieces and puts them in the history."""
     groups: list[list[int]] = []
     for i, page in enumerate(scan.found):
@@ -190,7 +193,7 @@ def keep(scan: Scan, starts: list[int], titles: list[str]) -> list[dict]:
             if not groups or i in starts:
                 groups.append([])
             groups[-1].append(i)
-    pieces = []
+    pieces: list[history.Reading] = []
     for k, group in enumerate(groups):
         pages = [p for i in group if (p := scan.found[i])]
         title = titles[k].strip() if k < len(titles) else title_of(pages[0])
@@ -199,8 +202,9 @@ def keep(scan: Scan, starts: list[int], titles: list[str]) -> list[dict]:
         known = history.remembered([scan.folder / f"page{i:03}.jpg" for i in group])
         if known and not (k < len(titles) and titles[k].strip()):
             title = known["title"]
-        pieces.append({"title": title, "pages": group, "xml": known["xml"] if known else to_musicxml(pages),
-                       "printed": history.once(" ".join(t.text for p in pages for t in p.texts))})  # fmt: skip
+        xml = known["xml"] if known else to_musicxml(pages)
+        printed = history.once(" ".join(t.text for p in pages for t in p.texts))
+        pieces.append({"title": title, "pages": group, "xml": xml, "printed": printed})
     history.save(scan.kept, scan.name, sorted(scan.folder.glob("page*.jpg")), pieces, scan.created, scan.original, scan.digest)
     return pieces
 
@@ -249,6 +253,11 @@ def get(key: str) -> Scan:
     return scans[key]
 
 
+def check_room(*places: Path) -> None:
+    if any(shutil.disk_usage(place).free < KEEP_FREE for place in places):
+        raise HTTPException(507, "The library is full. Ask the person who runs it to make room.")
+
+
 @api.post("/scans")
 def create(files: list[UploadFile]) -> dict:
     forget_old()
@@ -256,8 +265,7 @@ def create(files: list[UploadFile]) -> dict:
         raise HTTPException(413, f"Send at most {MAX_PAGES} pages at a time.")
     if sum(s.state == "waiting" for s in scans.values()) >= MAX_WAITING:
         raise HTTPException(503, "Many scores are waiting to be read. Try again later.")
-    if shutil.disk_usage(tempfile.gettempdir()).free < KEEP_FREE or shutil.disk_usage(Path.home()).free < KEEP_FREE:
-        raise HTTPException(507, "The library is full. Ask the person who runs it to make room.")
+    check_room(Path(tempfile.gettempdir()), Path.home())
     folder = Path(tempfile.mkdtemp(prefix="singeasy-"))
     name = Path(files[0].filename or "").stem if len(files) == 1 and (files[0].filename or "").lower().endswith(".pdf") else ""
     saved, total = [], 0
@@ -310,10 +318,7 @@ def pieces(key: str, division: Division) -> dict:
     return {"id": s.kept, "pieces": keep(s, division.starts, division.titles)}
 
 
-GONE = "This scan is no longer in the history."
-
-
-def small(request: Request, data: list | dict) -> Response:
+def small(request: Request, data: object) -> Response:
     """Pressed together, for a phone on the way to a rehearsal."""
     body, headers = json.dumps(data, ensure_ascii=False).encode(), {"Vary": "Accept-Encoding"}
     if "gzip" in request.headers.get("accept-encoding", ""):
@@ -324,19 +329,15 @@ def small(request: Request, data: list | dict) -> Response:
 class Song(BaseModel):
     title: str = Field(max_length=300)
     xml: str = Field(max_length=8_000_000, pattern="<score-")
-    settings: dict = {}  # tempo, names of the voices and so on
+    settings: dict[str, Any] = {}  # tempo, names of the voices and so on
 
 
 @api.post("/shared")
 def share(song: Song) -> dict:
     if len(json.dumps(song.settings)) > 50_000:
         raise HTTPException(413, "This song has too many settings to share.")
-    if shutil.disk_usage(Path.home()).free < KEEP_FREE:
-        raise HTTPException(507, "The library is full. Ask the person who runs it to make room.")
+    check_room(Path.home())
     return {"id": shares.add(song.model_dump())}
-
-
-UNSHARED = "This link doesn’t work any more. Ask for a new one."
 
 
 @api.get("/shared/{key}")
@@ -361,7 +362,11 @@ def past(request: Request) -> Response:
     """The library. Everybody adds to it; only the owner takes away."""
     owner = is_owner(request)
     found = [
-        {**{k: v for k, v in s.items() if k != "digest"}, "pdf": f"/api/history/{s['id']}/pdf?ticket={ticket(s['id'])}", "deletable": owner}
+        {
+            **{k: v for k, v in s.items() if k != "digest"},
+            "pdf": f"/api/history/{s['id']}/pdf?ticket={ticket(s['id'])}",
+            "deletable": owner,
+        }
         for s in history.listing()
     ]
     return small(request, found)
@@ -373,13 +378,15 @@ def past_pdf(key: str) -> FileResponse:
         path, name = history.pdf(key)
     except KeyError:
         raise HTTPException(404, GONE) from None
-    return FileResponse(path, media_type="application/pdf", filename=re.sub(r'[\\/:*?"<>|\x00-\x1f\s]+', " ", name).strip() + ".pdf")
+    return FileResponse(
+        path, media_type="application/pdf", filename=re.sub(r'[\\/:*?"<>|\x00-\x1f\s]+', " ", name).strip() + ".pdf"
+    )
 
 
 @api.get("/history/{key}/pieces/{number}")
 def past_piece(key: str, number: int) -> dict:
     try:
-        return history.piece(key, number)
+        return dict(history.piece(key, number))
     except KeyError:
         raise HTTPException(404, GONE) from None
 

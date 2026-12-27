@@ -13,7 +13,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(shares, "HOME", tmp_path / "shared")
     monkeypatch.setattr(server, "OWNER", "me@example.com")
     monkeypatch.setattr(server, "CODE", "abc")
-    monkeypatch.setattr(server, "wrong", {})
+    monkeypatch.setattr(server, "guesses", server.Guesses(most=20, seconds=600))
     return TestClient(server.app)
 
 

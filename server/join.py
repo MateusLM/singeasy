@@ -7,6 +7,7 @@ else by the number of staves and their clefs. Whoever a line doesn't show gets r
 """
 
 import copy
+import itertools
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -66,8 +67,6 @@ def match(layout: list[Kind], page: list[Kind]) -> list[int | None]:
         else:
             j += 1
     return result
-
-
 
 
 # ---- Labels --------------------------------------------------------------------------------------
@@ -349,7 +348,6 @@ def _drop_repeated(part: ET.Element) -> None:
                 measure.remove(attributes)
 
 
-
 # ---- Lines ---------------------------------------------------------------------------------------
 
 
@@ -407,7 +405,7 @@ def _join_lone(systems: list, texts: list) -> list:
     if not fuller:
         return systems
     size = Counter(map(len, fuller)).most_common(1)[0][0]
-    inside = sorted((b.top - a.bottom) / _unit(a) for s in fuller if len(s) == size for a, b in zip(s, s[1:]))
+    inside = sorted((b.top - a.bottom) / _unit(a) for s in fuller if len(s) == size for a, b in itertools.pairwise(s))
     usual = inside[len(inside) // 2]
     out, i = [], 0
     while i < len(systems):
@@ -416,8 +414,8 @@ def _join_lone(systems: list, texts: list) -> list:
         if lone and (i + size == len(systems) or len(systems[i + size]) > 1):
             staves = [s[0] for s in run]
             singers = [min(label_of(s, 0, texts).singers, default=-1) for s in staves]
-            named = singers[0] >= 0 and all(a < b for a, b in zip(singers, singers[1:]))
-            near = all((b.top - a.bottom) / _unit(a) < 1.2 * usual for a, b in zip(staves, staves[1:]))
+            named = singers[0] >= 0 and all(a < b for a, b in itertools.pairwise(singers))
+            near = all((b.top - a.bottom) / _unit(a) < 1.2 * usual for a, b in itertools.pairwise(staves))
             if named or near:
                 out.append(staves)
                 i += size
@@ -458,7 +456,7 @@ def _drop_preview(system: list, following: list | None) -> list:
         return system
     times = Counter(s.rhythm for v in system for s in v.symbols[:20] if re.match(r"timeSignature\d", s.rhythm))
     out = []
-    for i, (stave, begin) in enumerate(zip(system, begins)):
+    for i, (stave, begin) in enumerate(zip(system, begins, strict=False)):
         below = following[i].symbols if following and len(following) == len(system) else []
         signs = []
         for kind in ("clef", "keySignature"):

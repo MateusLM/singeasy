@@ -1,8 +1,9 @@
 import copy
 from dataclasses import dataclass, field
 
-import handwriting as hw
 from homr.transformer.vocabulary import EncodedSymbol
+
+import handwriting as hw
 
 
 def sym(rhythm: str, pitch: str = "_", x: float = 0, lift: str = "_") -> EncodedSymbol:

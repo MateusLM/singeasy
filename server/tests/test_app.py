@@ -74,7 +74,7 @@ def test_only_the_owner_and_known_websites(client, monkeypatch):
 def test_the_choir_code(client, monkeypatch, tmp_path):
     monkeypatch.setattr(server, "OWNER", "me@example.com")
     monkeypatch.setattr(server, "CODE", "abcde-fghjk")
-    monkeypatch.setattr(server, "wrong", {})
+    monkeypatch.setattr(server, "guesses", server.Guesses(most=20, seconds=600))
     page = tmp_path / "page.jpg"
     Image.new("RGB", (210, 297), "white").save(page)
     key = server.history.new_id()
@@ -97,7 +97,7 @@ def test_the_choir_code(client, monkeypatch, tmp_path):
         assert ask(tailscale_user_login="me@example.com", tailscale_funnel_request="?1").status_code == 401
         assert next(s for s in ask(tailscale_user_login="me@example.com").json() if s["id"] == key)["deletable"] is True
         # Guessing ends soon, for that address only
-        for _ in range(server.WRONG_CODES):
+        for _ in range(server.guesses.most):
             assert ask(x_singeasy_code="guess", x_forwarded_for="6.6.6.6").status_code == 401
         assert ask(x_singeasy_code="abcdefghjk", x_forwarded_for="6.6.6.6").status_code == 429
         assert ask(x_singeasy_code="abcdefghjk", x_forwarded_for="7.7.7.7").status_code == 200
@@ -121,7 +121,9 @@ def test_the_same_files_are_read_once(client, tmp_path):
     page.write_bytes(b"picture")
     sent.write_bytes(b"%PDF-1.4 the same booklet")
     key = server.history.new_id()
-    server.history.save(key, "Missa", [page], [{"title": "Santo", "pages": [0], "xml": "<a/>"}], digest=server.history.digest([sent]))
+    server.history.save(
+        key, "Missa", [page], [{"title": "Santo", "pages": [0], "xml": "<a/>"}], digest=server.history.digest([sent])
+    )
     try:
         s = client.get(f"/api/scans/{send(client, ('other name.pdf', sent.read_bytes(), 'application/pdf'))}").json()
         assert s["state"] == "known" and s["known"] == key

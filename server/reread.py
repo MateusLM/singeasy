@@ -95,7 +95,11 @@ def judge(symbols: list, write: Callable[[list, list], ET.Element]) -> tuple[lis
         if (time := m.find("attributes/time")) is not None and re.fullmatch(r"\d+", time.findtext("beats") or ""):
             full = Fraction(int(time.findtext("beats") or 4) * 4, int(time.findtext("beat-type") or 4))
         marks.append(faults(m, full, divisions))
-        played = sum(int(float(e.findtext("duration") or 0)) for e in m if e.tag == "note" and e.find("chord") is None and (e.findtext("voice") or "1") == "1")
+        played = sum(
+            int(float(e.findtext("duration") or 0))
+            for e in m
+            if e.tag == "note" and e.find("chord") is None and (e.findtext("voice") or "1") == "1"
+        )
         exact.append(bool(full and _length(m, divisions) == full))
         short.append(int(bool(full and played and Fraction(played, divisions) < full)))
         texts.append(

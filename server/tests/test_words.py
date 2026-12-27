@@ -27,9 +27,23 @@ def sung(p: ET.Element, verse: int = 1) -> list[str]:
 
 
 def test_syllables():
-    found = syllables([Word("1.", 0, 0, 10, 9), Word("Não", 20, 0, 50, 9), Word("di", 60, 0, 80, 9), Word("-", 90, 0, 95, 9), Word("reis,", 100, 0, 150, 9), Word("___", 160, 0, 300, 9)])
+    found = syllables(
+        [
+            Word("1.", 0, 0, 10, 9),
+            Word("Não", 20, 0, 50, 9),
+            Word("di", 60, 0, 80, 9),
+            Word("-", 90, 0, 95, 9),
+            Word("reis,", 100, 0, 150, 9),
+            Word("___", 160, 0, 300, 9),
+        ]
+    )
     assert [(s.text, s.joined, s.joins) for s in found] == [("Não", False, False), ("di", False, True), ("reis,", True, False)]
-    assert [s.text for s in syllables([Word("a-gi-mus", 0, 0, 80, 9), Word("mam_a", 90, 0, 150, 9)])] == ["a", "gi", "mus", "mam\u203fa"]
+    assert [s.text for s in syllables([Word("a-gi-mus", 0, 0, 80, 9), Word("mam_a", 90, 0, 150, 9)])] == [
+        "a",
+        "gi",
+        "mus",
+        "mam\u203fa",
+    ]
 
 
 def test_capitals_inside_a_word_are_misread():
@@ -52,7 +66,9 @@ def test_each_syllable_goes_to_its_note_and_slurs_hold():
 
 def test_a_psalm_puts_many_words_on_one_note():
     p = part((60, "<type>whole</type>"), (400, ""), (500, ""))
-    row = syllables(words("Cantai ao Senhor um cân- ti- co", 0, 60)[:5] + [Word("ti-", 385, 0, 415, 20), Word("co", 490, 0, 510, 20)])
+    row = syllables(
+        [*words("Cantai ao Senhor um cân- ti- co", 0, 60)[:5], Word("ti-", 385, 0, 415, 20), Word("co", 490, 0, 510, 20)]
+    )
     put(p, [row], 10)
     assert " ".join(sung(p)).split() == ["Cantai", "ao", "Senhor", "um", "cân", "ti", "co"]
     assert sung(p)[1:] == ["ti", "co"]

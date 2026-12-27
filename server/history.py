@@ -14,12 +14,56 @@ import shutil
 import time
 import uuid
 import xml.etree.ElementTree as ET
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 from PIL import Image
 
 HOME = Path(os.environ.get("SINGEASY_HISTORY") or Path.home() / ".local/share/singeasy/history")
+A4_INCHES = 11.69  # how tall a page is
+
+
+class Reading(TypedDict):
+    """A piece as it comes from the reader."""
+
+    title: str
+    pages: list[int]
+    xml: str
+    printed: NotRequired[str]  # every word on its pages, once
+
+
+class Correction(TypedDict):
+    title: str
+    xml: str
+
+
+class Piece(TypedDict):
+    """A piece in scan.json. What can be worked out again is added when it is first asked for."""
+
+    title: str
+    pages: list[int]
+    version: str
+    printed: NotRequired[str]
+    earlier: NotRequired[list[str]]  # the versions before it was corrected
+    look: NotRequired[str]
+    composer: NotRequired[str]
+    words: NotRequired[str]
+
+
+class PieceWithMusic(Piece):
+    xml: str
+
+
+class Record(TypedDict):
+    """scan.json"""
+
+    name: str
+    created: float
+    pages: int
+    pieces: list[Piece]
+    digest: NotRequired[str]
+    id: NotRequired[str]  # the name of its folder, not written in it
 
 
 def new_id() -> str:
@@ -33,7 +77,7 @@ def folder(key: str) -> Path:
 
 
 def save(
-    key: str, name: str, pages: list[Path], pieces: list[dict], created: float | None = None,
+    key: str, name: str, pages: list[Path], pieces: list[Reading], created: float | None = None,
     original: Path | None = None, digest: str = "",
 ) -> None:  # fmt: skip
     """Writes a scan, or writes it again after it was divided differently. pieces: title, pages, xml, printed.
@@ -49,12 +93,15 @@ def save(
         old.unlink()
     for i, piece in enumerate(pieces):
         (target / f"piece{i:02}.musicxml").write_text(piece["xml"], encoding="utf-8")
-    scan = {
+    scan: Record = {
         "name": name,
         "created": created or time.time(),
         "pages": len(pages),
         "digest": digest,
-        "pieces": [{"title": p["title"], "pages": p["pages"], "version": version(p["xml"]), "printed": p.get("printed", "")} for p in pieces],
+        "pieces": [
+            {"title": p["title"], "pages": p["pages"], "version": version(p["xml"]), "printed": p.get("printed", "")}
+            for p in pieces
+        ],
     }
     # Written last and in one go: a scan without it isn't listed.
     _write(target, scan)
@@ -92,16 +139,12 @@ def pdf(key: str) -> tuple[Path, str]:
     pages = sorted(target.glob("page*.jpg"))
     if not pages:
         raise KeyError(key)
-    first, *rest = [Image.open(p) for p in pages]
     draft = target / f"{uuid.uuid4().hex}.new"
-    try:
-        # as tall as A4
-        first.save(draft, "PDF", save_all=True, append_images=rest, resolution=max(first.size) / 11.69)
+    with ExitStack() as after:
+        after.callback(draft.unlink, missing_ok=True)
+        first, *rest = [after.enter_context(Image.open(p)) for p in pages]
+        first.save(draft, "PDF", save_all=True, append_images=rest, resolution=max(first.size) / A4_INCHES)
         draft.replace(target / "pages.pdf")
-    finally:
-        draft.unlink(missing_ok=True)
-        for image in (first, *rest):
-            image.close()
     return target / "pages.pdf", name
 
 
@@ -110,7 +153,7 @@ def look(pages: list[Path]) -> str:
     return hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in pages)).hexdigest()[:24]
 
 
-def remembered(pages: list[Path]) -> dict | None:
+def remembered(pages: list[Path]) -> Correction | None:
     """The corrected piece on these pages, if somebody corrected it before: title, xml."""
     path = HOME.parent / "corrected" / f"{look(pages)}.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
@@ -136,17 +179,20 @@ def correct(key: str, number: int, xml: str, title: str = "", remember: bool = T
     _write(folder(key), scan)
 
 
-def _write(target: Path, scan: dict) -> None:
+def _write(target: Path, scan: Record) -> None:
     draft = target / "scan.json.new"
-    draft.write_text(json.dumps(scan, ensure_ascii=False), encoding="utf-8")
+    written = {k: v for k, v in scan.items() if k != "id"}
+    draft.write_text(json.dumps(written, ensure_ascii=False), encoding="utf-8")
     draft.replace(target / "scan.json")
 
 
-def load(key: str) -> dict:
+def load(key: str) -> Record:
     try:
-        return {"id": key, **json.loads((folder(key) / "scan.json").read_text(encoding="utf-8"))}
+        scan: Record = json.loads((folder(key) / "scan.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise KeyError(key) from None
+    scan["id"] = key
+    return scan
 
 
 def once(text: str) -> str:
@@ -174,7 +220,7 @@ def sung(xml: str) -> tuple[str, str]:
     return composer.strip(), once(" ".join(words))
 
 
-def _add_looks(scan: dict) -> None:
+def _add_looks(scan: Record) -> None:
     """What the pages of every piece look like: by that a device knows its copy, also after a new scan.
     And what is sung in it. Both are kept, not to work them out every time."""
     if all("look" in p and "words" in p for p in scan["pieces"]):
@@ -183,10 +229,10 @@ def _add_looks(scan: dict) -> None:
     for n, p in enumerate(scan["pieces"]):
         p["look"] = look([target / f"page{i:03}.jpg" for i in p["pages"]])
         p["composer"], p["words"] = sung((target / f"piece{n:02}.musicxml").read_text(encoding="utf-8"))
-    _write(target, {k: v for k, v in scan.items() if k != "id"})
+    _write(target, scan)
 
 
-def listing() -> list[dict]:
+def listing() -> list[Record]:
     found = []
     for path in HOME.glob("*/scan.json"):
         try:
@@ -199,7 +245,7 @@ def listing() -> list[dict]:
     return sorted(found, key=lambda s: s["created"], reverse=True)
 
 
-def piece(key: str, number: int) -> dict:
+def piece(key: str, number: int) -> PieceWithMusic:
     scan = load(key)
     if not 0 <= number < len(scan["pieces"]):
         raise KeyError(number)

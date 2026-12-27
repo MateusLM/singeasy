@@ -45,7 +45,11 @@ def test_the_bar_that_makes_sense_wins():
             part.append(bar("" if i else signs, *(note("C4", int(s.rhythm[-1])) for s in m if s.rhythm.startswith("note"))))
         return out
 
-    wrong_second, right, wrong_first = symbols("note_4", "note_2 note_4"), symbols("note_4", "note_2 note_2"), symbols("note_4 note_1", "note_2 note_2")
+    wrong_second, right, wrong_first = (
+        symbols("note_4", "note_2 note_4"),
+        symbols("note_4", "note_2 note_2"),
+        symbols("note_4 note_1", "note_2 note_2"),
+    )
     chosen = choose([wrong_second, right, wrong_first], write)
     assert [s.rhythm for s in chosen] == [s.rhythm for s in right]
     # nothing better to be had: the first reading stays
