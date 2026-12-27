@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   Clock, assignNotes, guessStaves, lengthOf, moveStep, parseXml, perform, pitchOf, playingOrder, readScore, setAlter, setLength,
-  toggleRest, tracksOf,
+  soloists, toggleRest, tracksOf,
 } from '../src/lib/score'
 
 const n = (p: string, d = 1, voice = 1, more = '', staff = 1) => {
@@ -31,6 +31,18 @@ describe('voices', () => {
     expect(tracksOf(s, staves).map((t) => t.name)).toEqual(['Soprano', 'Alto', 'Tenor', 'Bass'])
     const p = perform(s, staves)
     expect(p.notes.slice(0, 4).map((x) => [x.track, x.midi])).toEqual([['0:1:a', 67], ['0:1:b', 62], ['1:1:a', 59], ['1:1:b', 43]])
+  })
+
+  it('gives each voice its own singer', () => {
+    const s = open([sa, sa], [tb, tb])
+    const tracks = tracksOf(s, guessStaves(s))
+    expect([...soloists(tracks, perform(s, guessStaves(s))).values()]).toEqual(['soprano', 'alto', 'tenor', 'bass'])
+    // without names, by how high they lie
+    const unnamed = tracks.map((t) => ({ ...t, name: 'Voice' }))
+    expect(soloists(unnamed, perform(s, guessStaves(s))).get('1:1:b')).toBe('bass')
+    const [soprano, alto] = tracks
+    expect([...soloists([alto], perform(s, guessStaves(s))).values()]).toEqual(['alto'])
+    expect(soloists([{ ...soprano, name: 'Voice' }], perform(s, guessStaves(s))).get(soprano.id)).toBe('soprano')
   })
 
   it('divides chords on one stem and gives a lone note to both voices', () => {

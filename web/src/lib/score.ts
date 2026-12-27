@@ -60,7 +60,8 @@ export interface Score {
   tempoChanges: { measure: number; onset: number; tempo: number }[]
 }
 
-export type SoundName = 'women' | 'men' | 'organ' | 'pedal' | 'piano' | 'harpsichord' | 'strings' | 'flute'
+export type Soloist = 'soprano' | 'alto' | 'tenor' | 'bass'
+export type SoundName = Soloist | 'women' | 'men' | 'organ' | 'pedal' | 'piano' | 'harpsichord' | 'strings' | 'flute'
 
 export interface PlayedNote {
   track: string
@@ -518,6 +519,28 @@ export function soundOf(track: Track, performance: Performance): SoundName {
   if (/sop|alt|women|mulher|cant|trebl|mezzo/i.test(track.name)) return 'women'
   const own = performance.notes.filter((n) => n.track === track.id)
   return own.reduce((a, n) => a + n.midi, 0) / (own.length || 1) < 59 ? 'men' : 'women'
+}
+
+/** Which single singer takes each voice: as it is called or, without a name that says it, by how high it lies. */
+export function soloists(tracks: Track[], performance: Performance): Map<string, Soloist> {
+  const out = new Map<string, Soloist>()
+  for (const women of [true, false]) {
+    const group = tracks
+      .filter((t) => t.kind === 'voice' && (soundOf(t, performance) === 'women') === women)
+      .map((t) => {
+        const own = performance.notes.filter((n) => n.track === t.id)
+        return { t, height: own.reduce((a, n) => a + n.midi, 0) / (own.length || 1) }
+      })
+      .sort((a, b) => b.height - a.height)
+    const [high, low]: Soloist[] = women ? ['soprano', 'alto'] : ['tenor', 'bass']
+    const middle = women ? 67 : 55
+    group.forEach(({ t, height }, i) => {
+      if (/sop|trebl|cant|ten/i.test(t.name) && !/contr|sat|mezzo/i.test(t.name)) out.set(t.id, high)
+      else if (/alt|mezzo|bas|bar[iyí]t/i.test(t.name)) out.set(t.id, low)
+      else out.set(t.id, group.length === 1 ? (height >= middle ? high : low) : i < group.length / 2 ? high : low)
+    })
+  }
+  return out
 }
 
 export function perform(score: Score, staves: Staff[], repeats = true): Performance {

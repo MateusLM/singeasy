@@ -1,4 +1,5 @@
-"""Makes web/public/sounds from the recordings of the Sonatina Symphonic Orchestra.
+"""Makes the instruments in web/public/sounds from the recordings of the Sonatina Symphonic Orchestra.
+The singers come from tools/soloists.py.
 
     python tools/sounds.py <folder with the recordings> web/public/sounds
 
@@ -110,13 +111,6 @@ def write(out: Path, name: str, notes: dict[int, np.ndarray], seconds: float, he
     print(f"{name}: {len(data)} notes {min(data)}-{max(data)}, {(out / f'{name}.json').stat().st_size / 1e6:.1f} MB")
 
 
-def near(have: dict[int, np.ndarray], midi: int, voice: bool, spare: int = 0) -> np.ndarray:
-    keys = sorted(have, key=lambda k: abs(k - midi))
-    # Neighbouring notes shouldn't all come from one recording.
-    k = keys[min(spare, len(keys) - 1)] if abs(keys[0] - midi) > 1 else keys[0]
-    return move(have[k], midi - k, voice)
-
-
 def together(*stops: tuple[dict[int, np.ndarray], int, float]) -> dict[int, np.ndarray]:
     """Organ stops pulled at the same time: recordings, how much higher they sound, how loud."""
     first = stops[0][0]
@@ -134,10 +128,6 @@ def together(*stops: tuple[dict[int, np.ndarray], int, float]) -> dict[int, np.n
 
 def main(source: Path, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    held = (2.2, 5.9)
-    women, men = named(source / "Chorus", "chorus-female-*"), named(source / "Chorus", "chorus-male-*")
-    write(out, "women", {m: near(women, m, True, i % 3) for i, m in enumerate([53, 55, 57, 59, 61, 63, 65, *range(67, 85, 2), 84])}, 6.1, held)
-    write(out, "men", {m: near(men, m, True, i % 3) for i, m in enumerate([39, 41, *range(43, 67, 2), 68, 70])}, 6.1, held)
     stop = lambda name: named(source / name, "*.flac")  # noqa: E731
     diapason, stopped, principal, fifteenth = map(
         stop, ("Organ_great-opendiapason8ft", "Organ_great-stoppeddiapason8ft", "Organ_great-principal4ft", "Organ_great-fifteenth2ft")

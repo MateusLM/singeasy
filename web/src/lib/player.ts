@@ -5,6 +5,7 @@ import { beatLength, type Clock, type Measure, type Performance, type PlayedNote
 interface Bank {
   data: Record<string, string>
   held: [number, number] | null // the seconds of each recording that can be repeated
+  loops: Record<string, [number, number]> | null // or, for a single singer, where each note goes round by itself
   ready: Map<number, { buffer: AudioBuffer; loop?: [number, number] }>
 }
 
@@ -16,10 +17,15 @@ interface Character {
   release: number
   echo: number // how much of it the church gives back
   sung?: boolean
+  place?: number // one singer, standing here: -1 is left, 1 right
 }
 const SOUNDS: Record<SoundName, Character> = {
   women: { gain: 1.25, attack: 0.07, release: 0.32, echo: 0.5, sung: true },
   men: { gain: 1.25, attack: 0.07, release: 0.32, echo: 0.5, sung: true },
+  soprano: { gain: 1.85, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: -0.35 },
+  alto: { gain: 1.85, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: -0.12 },
+  tenor: { gain: 1.85, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: 0.12 },
+  bass: { gain: 2, attack: 0.05, release: 0.2, echo: 0.42, sung: true, place: 0.35 },
   organ: { gain: 0.42, attack: 0.03, release: 0.16, echo: 0.5 },
   pedal: { gain: 0.6, attack: 0.05, release: 0.2, echo: 0.35 },
   strings: { gain: 1.1, attack: 0.08, release: 0.25, echo: 0.4 },
@@ -28,12 +34,12 @@ const SOUNDS: Record<SoundName, Character> = {
   harpsichord: { gain: 4, attack: 0.003, release: 0.15, echo: 0.25 },
 }
 
-/** The same singers in other ways: all of them, softly on "ooh", or a few standing close. */
-export type Choir = 'full' | 'soft' | 'small'
+/** One singer for each voice, all the choir, or the choir softly on "ooh". */
+export type Choir = 'quartet' | 'full' | 'soft'
 const CHOIRS: Record<Choir, { gain: number; slow: number; second: number; echo: number }> = {
   full: { gain: 1, slow: 1, second: 0.5, echo: 1 },
   soft: { gain: 0.85, slow: 1.7, second: 0.45, echo: 0.9 },
-  small: { gain: 0.95, slow: 0.85, second: 0, echo: 0.35 },
+  quartet: { gain: 1, slow: 0.8, second: 0, echo: 1 },
 }
 
 export class Player {
@@ -73,7 +79,7 @@ export class Player {
   sound: (track: string) => SoundName = () => 'women'
   onstop = () => {}
   private echo = true
-  private choir: Choir = 'full'
+  private choir: Choir = 'quartet'
   setChoir(choir: Choir) {
     if (choir === this.choir) return
     this.choir = choir
@@ -127,7 +133,7 @@ export class Player {
       const loading = fetch(`./sounds/${sound}.json`).then(async (r) => {
         if (!r.ok) throw new Error('The sounds could not be loaded. Check the connection and press play again.')
         const file = await r.json()
-        return { data: file.notes ?? file, held: file.held ?? null, ready: new Map() } as Bank
+        return { data: file.notes ?? file, held: file.held ?? null, loops: file.loops ?? null, ready: new Map() } as Bank
       })
       loading.catch(() => this.banks.delete(sound))
       this.banks.set(sound, loading)
@@ -143,7 +149,7 @@ export class Player {
         if (bank.ready.has(m)) return
         const bytes = Uint8Array.from(atob(bank.data[m]), (c) => c.charCodeAt(0))
         const buffer = await ctx.decodeAudioData(bytes.buffer)
-        bank.ready.set(m, bank.held ? sustain(ctx, buffer, bank.held) : { buffer })
+        bank.ready.set(m, bank.loops ? { buffer, loop: bank.loops[m] } : bank.held ? sustain(ctx, buffer, bank.held) : { buffer })
       }),
     )
     return bank
@@ -328,6 +334,11 @@ export class Player {
       const near = nearest(bank, midi)
       const other = nearest(bank, midi + (midi % 2 ? 2 : -2))
       const slur = comes && !n.syllable
+      const { place } = SOUNDS[sound]
+      const alone = place !== undefined
+      // One throat can't sing two notes: a single singer slides from one to the next, and quickly.
+      const before = alone && slur ? this.performance.notes.findLast((o) => o.track === n.track && o !== n && Math.abs(o.start + o.dur - n.start) < 1e-3) : undefined
+      const slide = before && Math.abs(before.midi - n.midi) <= 5 ? before.midi - n.midi : 0
       for (const [k, key] of [near, bank.ready.has(other) ? other : near].entries()) {
         const sample = bank.ready.get(key)
         if (!sample || (k && !choir.second)) continue
@@ -336,7 +347,10 @@ export class Player {
         source.buffer = sample.buffer
         const tune = 2 ** ((midi - key + (k ? 0.05 : -0.03) + (Math.random() - 0.5) * 0.05) / 12)
         source.playbackRate.value = tune
-        if (!comes && seconds > 0.35) {
+        if (slide) {
+          source.playbackRate.setValueAtTime(tune * 2 ** ((slide * 0.7) / 12), start)
+          source.playbackRate.exponentialRampToValueAtTime(tune, start + Math.min(0.075, seconds * 0.4))
+        } else if (!comes && seconds > 0.35) {
           // Voices reach a first note from just below.
           source.playbackRate.setValueAtTime(tune * 0.985, start)
           source.playbackRate.exponentialRampToValueAtTime(tune, start + 0.13)
@@ -349,7 +363,7 @@ export class Player {
         const gain = ctx.createGain()
         const peak = n.velocity * level * choir.gain * (k ? choir.second : 0.8) * (0.95 + Math.random() * 0.1)
         // Within a word the notes run into each other; a new syllable starts afresh; a phrase with a breath.
-        const attack = Math.min(seconds * 0.5, (slur ? 0.11 : comes ? 0.055 : 0.09) * choir.slow)
+        const attack = Math.min(seconds * 0.5, (slur ? (alone ? 0.06 : 0.11) : comes ? 0.055 : 0.09) * choir.slow)
         const off = Math.max(start + attack, time + seconds - (goes ? 0.01 : 0.05))
         const g = gain.gain
         g.setValueAtTime(0, start)
@@ -362,12 +376,18 @@ export class Player {
           g.linearRampToValueAtTime(peak, start + attack)
           g.setValueAtTime(peak, off)
         }
-        const fade = (goes ? 0.13 : release) * Math.max(1, choir.slow * 0.8)
+        const fade = (goes ? (alone ? 0.055 : 0.13) : release) * Math.max(1, choir.slow * 0.8)
         g.linearRampToValueAtTime(0, off + fade)
         source.connect(from)
-        to.connect(gain).connect(this.gain(n.track))
+        to.connect(gain)
+        if (alone && ctx.createStereoPanner) {
+          const stand = ctx.createStereoPanner()
+          stand.pan.value = place
+          gain.connect(stand).connect(this.gain(n.track))
+        } else gain.connect(this.gain(n.track))
         // Skip the beginning of the recording, where the singers come in, when they are already singing.
-        source.start(start, slur ? 0.5 + k * 0.3 : comes ? 0.1 : 0)
+        // And never twice from the same moment, which is how machines sing.
+        source.start(start, alone ? (slur ? 0.35 : comes ? 0.06 : 0) + Math.random() * 0.15 : slur ? 0.5 + k * 0.3 : comes ? 0.1 : 0)
         source.stop(off + fade + 0.02)
         this.keep(source, gain, n.track)
       }

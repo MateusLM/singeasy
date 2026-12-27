@@ -29,7 +29,7 @@ It needs [uv](https://docs.astral.sh/uv/) and Node 22. The first start downloads
 | `server/history.py` | The shared library: what was scanned, as plain files in `~/.local/share/singeasy/history` (or `SINGEASY_HISTORY`), for all devices. |
 | `web/src/lib/search.ts` | Searches the library, in the browser. |
 | `web/src/lib/score.ts` | The music: which voice sings what, repeats, ties, fermatas, bars that don't add up, corrections. |
-| `web/src/lib/player.ts` | Plays it in the browser with recordings of a choir and instruments. |
+| `web/src/lib/player.ts` | Plays it in the browser with recordings of single singers, a choir and instruments. |
 | `web/src/lib/pitch.ts` | Hears which note is being sung. |
 | `web/src/ScoreView.svelte` | The score, the highlighter, the cursor and the controls. [Verovio](https://www.verovio.org) draws the notes. |
 
@@ -68,7 +68,9 @@ They are shown and played, except pedal and hairpins, when a MusicXML file has t
 
 ## Licences
 
-homr is AGPL-3.0, Verovio LGPL-3.0. The choir, organ, strings and flute
+homr is AGPL-3.0, Verovio LGPL-3.0. The singers, alone and as a choir, are made by `tools/soloists.py` from recordings in
+[VocalSet](https://zenodo.org/records/1203819) by Julia Wilkins, Prem Seetharaman, Alison Wahl and Bryan Pardo ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)),
+changed in pitch, length and vibrato. The organ, strings and flute
 are recordings of the [Sonatina Symphonic Orchestra](https://github.com/peastman/sso) (Mattias Westlund and others, Creative Commons
 Sampling Plus 1.0), prepared by `tools/sounds.py`; piano and harpsichord come from FluidR3 (MIT), by midi-js-soundfonts.
 The example is a chorale by J. S. Bach from the music21 corpus.

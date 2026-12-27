@@ -9,7 +9,7 @@
   import { Microphone, distance } from './lib/pitch'
   import {
     Clock, assignNotes, beatLength, describe, guessStaves, lengthOf, moveStep, nameOf, onlyParts, parseXml, perform, pitchOf, readScore, setAlter,
-    setLength, soundOf, toXml, toggleRest, tracksOf, type Naming, type Note, type SoundName, type StaffMode,
+    setLength, soloists, soundOf, toXml, toggleRest, tracksOf, type Naming, type Note, type SoundName, type StaffMode,
   } from './lib/score'
 
   let { saved, close }: { saved: Piece; close: () => void } = $props()
@@ -39,11 +39,18 @@
   })
   const mine = $derived(tracks.find((t) => t.id === piece.mine) ?? null)
 
-  const sounds = $derived(
-    new Map<string, SoundName>(
-      tracks.map((t) => [t.id, piece.instruments?.[t.id] ?? (t.kind === 'voice' && piece.sound !== 'choir' ? piece.sound : soundOf(t, performance))]),
-    ),
-  )
+  // The choir one likes is the same for every piece.
+  const CHOIRS: [Choir, string][] = [['quartet', 'Four singers, one for each voice'], ['full', 'Full choir'], ['soft', 'Soft choir, on “ooh”']]
+  const LIKED = 'singeasy-voices'
+  const liked = localStorage.getItem(LIKED)
+  let choir = $state<Choir>(CHOIRS.find(([id]) => id === liked)?.[0] ?? 'quartet')
+
+  const sounds = $derived.by(() => {
+    const alone = piece.sound === 'choir' && choir === 'quartet' ? soloists(tracks, performance) : null
+    const of = (t: (typeof tracks)[number]): SoundName =>
+      t.kind === 'voice' && piece.sound !== 'choir' ? piece.sound : (alone?.get(t.id) ?? soundOf(t, performance))
+    return new Map<string, SoundName>(tracks.map((t) => [t.id, piece.instruments?.[t.id] ?? of(t)]))
+  })
   const INSTRUMENTS: [SoundName, string][] = [
     ['organ', 'Organ'], ['pedal', 'Organ pedals'], ['piano', 'Piano'], ['harpsichord', 'Harpsichord'], ['strings', 'Strings'], ['flute', 'Flute'],
   ]
@@ -73,17 +80,13 @@
 
   // ---- Sound ---------------------------------------------------------------------------------
   $effect(() => player.setEcho(!piece.dry))
-  // The choir one likes is the same for every piece.
-  const CHOIRS: [Choir, string][] = [['full', 'Full choir'], ['soft', 'Soft choir, on “ooh”'], ['small', 'Small group']]
-  const liked = localStorage.getItem('singeasy-choir')
-  let choir = $state<Choir>(CHOIRS.find(([id]) => id === liked)?.[0] ?? 'full')
   $effect(() => player.setChoir(choir))
   function chooseVoices(id: string) {
     const kind = CHOIRS.find(([c]) => c === id)?.[0]
     piece.sound = kind ? 'choir' : (id as Piece['sound'])
     if (!kind) return
     choir = kind
-    localStorage.setItem('singeasy-choir', kind)
+    localStorage.setItem(LIKED, kind)
   }
   $effect(() => player.load(performance, clock, score.measures))
   $effect(() => {
